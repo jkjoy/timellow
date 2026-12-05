@@ -72,13 +72,13 @@ function timellowWriteModalManager() {
             }
 
             this.writeModalShow = false;
-            this.showVisibilityPicker = false;
-            this.submitStatus = '';
+            this.resetForm();
         },
 
         resetForm() {
             this.editingPostId = 0;
             this.postContent = '';
+            this.cleanupLocalMediaPreviews();
             this.mediaFiles = [];
             this.position = '';
             this.visibility = 'public';
@@ -163,13 +163,177 @@ function timellowWriteModalManager() {
             };
         },
 
+        isLocalMedia(media) {
+            return !!(media && media.file instanceof File && (!media.id || media.id <= 0));
+        },
+
+        revokeLocalMediaPreview(media) {
+            if (!this.isLocalMedia(media)) {
+                return;
+            }
+
+            if (
+                typeof media.preview === 'string' &&
+                media.preview.startsWith('blob:') &&
+                window.URL &&
+                typeof window.URL.revokeObjectURL === 'function'
+            ) {
+                window.URL.revokeObjectURL(media.preview);
+            }
+        },
+
+        cleanupLocalMediaPreviews() {
+            this.mediaFiles.forEach((media) => {
+                this.revokeLocalMediaPreview(media);
+            });
+        },
+
+        createLocalImageMedia(file) {
+            if (!(file instanceof File) || !String(file.type || '').startsWith('image/')) {
+                return null;
+            }
+
+            if (!window.URL || typeof window.URL.createObjectURL !== 'function') {
+                return null;
+            }
+
+            return {
+                id: 0,
+                mediaType: 'image',
+                type: file.type || 'image/*',
+                url: '',
+                preview: window.URL.createObjectURL(file),
+                file: file
+            };
+        },
+
+        getClipboardImageFiles(event) {
+            const clipboard = event && event.clipboardData ? event.clipboardData : null;
+
+            if (!clipboard) {
+                return [];
+            }
+
+            const imageFiles = [];
+
+            if (clipboard.items && clipboard.items.length > 0) {
+                for (let index = 0; index < clipboard.items.length; index += 1) {
+                    const item = clipboard.items[index];
+
+                    if (!item || item.kind !== 'file') {
+                        continue;
+                    }
+
+                    const file = item.getAsFile();
+
+                    if (!file || !String(file.type || '').startsWith('image/')) {
+                        continue;
+                    }
+
+                    imageFiles.push(file);
+                }
+            }
+
+            if (imageFiles.length === 0 && clipboard.files && clipboard.files.length > 0) {
+                for (let index = 0; index < clipboard.files.length; index += 1) {
+                    const file = clipboard.files[index];
+
+                    if (file && String(file.type || '').startsWith('image/')) {
+                        imageFiles.push(file);
+                    }
+                }
+            }
+
+            return imageFiles;
+        },
+
+        resolveLocalImageFilename(file, index) {
+            if (file && file.name) {
+                return file.name;
+            }
+
+            const mime = String(file && file.type ? file.type : '').toLowerCase();
+            const extMap = {
+                'image/jpeg': 'jpg',
+                'image/jpg': 'jpg',
+                'image/png': 'png',
+                'image/gif': 'gif',
+                'image/webp': 'webp',
+                'image/bmp': 'bmp',
+                'image/avif': 'avif',
+                'image/heic': 'heic',
+                'image/heif': 'heif'
+            };
+            const ext = extMap[mime] || 'png';
+
+            return `pasted-image-${index + 1}.${ext}`;
+        },
+
+        async appendPastedImages(files) {
+            if (!Array.isArray(files) || files.length === 0) {
+                return;
+            }
+
+            if (this.hasVideoMedia) {
+                await this.showAlert('当前已选择视频，不能再添加图片', {
+                    title: '媒体选择有误'
+                });
+                return;
+            }
+
+            const imageCount = this.mediaFiles.filter((item) => item.mediaType === 'image').length;
+            const remaining = 9 - imageCount;
+
+            if (remaining <= 0) {
+                await this.showAlert('最多只能选择 9 张图片', {
+                    title: '媒体选择有误'
+                });
+                return;
+            }
+
+            const acceptedFiles = files.slice(0, remaining);
+            const nextMedia = acceptedFiles
+                .map((file) => this.createLocalImageMedia(file))
+                .filter(Boolean);
+
+            if (nextMedia.length === 0) {
+                return;
+            }
+
+            this.mediaFiles = this.mediaFiles.concat(nextMedia);
+
+            if (files.length > acceptedFiles.length) {
+                await this.showAlert('最多只能选择 9 张图片，已自动截取可添加数量', {
+                    title: '媒体数量超限'
+                });
+            }
+        },
+
+        async handlePaste(event) {
+            if (!this.writeModalShow || this.submitting) {
+                return;
+            }
+
+            const imageFiles = this.getClipboardImageFiles(event);
+
+            if (imageFiles.length === 0) {
+                return;
+            }
+
+            event.preventDefault();
+            await this.appendPastedImages(imageFiles);
+        },
+
         applyMediaSelection(attachments) {
             const normalized = (attachments || [])
                 .map((attachment) => this.normalizeMediaAttachment(attachment))
                 .filter(Boolean);
 
-            const images = normalized.filter((item) => item.mediaType === 'image');
-            const videos = normalized.filter((item) => item.mediaType === 'video');
+            const localMedia = this.mediaFiles.filter((item) => this.isLocalMedia(item));
+            const mergedMedia = normalized.concat(localMedia);
+
+            const images = mergedMedia.filter((item) => item.mediaType === 'image');
+            const videos = mergedMedia.filter((item) => item.mediaType === 'video');
 
             if (videos.length > 1) {
                 this.showAlert('只能选择 1 个视频', {
@@ -238,7 +402,11 @@ function timellowWriteModalManager() {
         },
 
         removeMedia(index) {
-            this.mediaFiles.splice(index, 1);
+            const removed = this.mediaFiles.splice(index, 1);
+
+            if (removed.length > 0) {
+                this.revokeLocalMediaPreview(removed[0]);
+            }
         },
 
         isOutOfChina(lat, lng) {
@@ -606,7 +774,17 @@ function timellowWriteModalManager() {
                 formData.append('visibility', this.visibility);
                 formData.append('isAdvertise', this.isAdvertise ? '1' : '0');
                 formData.append('isSticky', this.visibility === 'public' && this.isSticky ? '1' : '0');
-                formData.append('attachment_ids', JSON.stringify(this.mediaFiles.map((media) => media.id).filter(Boolean)));
+                const attachmentIds = this.mediaFiles
+                    .map((media) => parseInt(media.id, 10))
+                    .filter((id) => id > 0);
+                const localMediaFiles = this.mediaFiles.filter((media) => this.isLocalMedia(media));
+
+                formData.append('attachment_ids', JSON.stringify(attachmentIds));
+
+                localMediaFiles.forEach((media, index) => {
+                    const file = media.file;
+                    formData.append(`media_${index + 1}`, file, this.resolveLocalImageFilename(file, index));
+                });
                 formData.append('returnUrl', window.location.href);
 
                 if (this.isEditing) {
@@ -629,7 +807,13 @@ function timellowWriteModalManager() {
                     this.submitStatus = result.message || (this.isEditing ? '保存成功' : '发布成功');
 
                     setTimeout(() => {
-                        window.location.href = result.redirect || window.location.href;
+                        const targetUrl = result.redirect || window.location.href;
+
+                        if (targetUrl === window.location.href) {
+                            window.location.reload();
+                        } else {
+                            window.location.href = targetUrl;
+                        }
                     }, 800);
                     return;
                 }
@@ -659,6 +843,7 @@ function timellowWriteModalManager() {
      x-transition.opacity.duration.300ms
      @click.self="close()"
      @keydown.escape.window="if (writeModalShow) close()"
+     @paste.window="handlePaste($event)"
      @write-modal-open.window="open($event.detail || null)">
     <div class="write-container" x-transition.scale.duration.300ms>
         <div class="write-modal-header">
@@ -715,7 +900,7 @@ function timellowWriteModalManager() {
 
                     <div class="edit-media-section">
                         <div class="edit-media-preview" :class="'media-count-' + mediaFiles.length" x-show="mediaFiles.length > 0">
-                            <template x-for="(file, index) in mediaFiles" :key="index">
+                            <template x-for="(file, index) in mediaFiles" :key="file.id > 0 ? ('id-' + file.id) : (file.preview || index)">
                                 <div class="media-preview-item" :class="{'is-video': file.mediaType === 'video'}">
                                     <template x-if="file.mediaType === 'image'">
                                         <img :src="file.preview" alt="预览图片">

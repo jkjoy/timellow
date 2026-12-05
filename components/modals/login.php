@@ -246,9 +246,9 @@ if (!empty($current_user->roles)) {
                         }
 
                         // 验证密码
-                        if (password.length < 6) {
+                        if (!password) {
                             e.preventDefault();
-                            showValidationError('密码至少需要6个字符');
+                            showValidationError('请输入密码');
                             return false;
                         }
 

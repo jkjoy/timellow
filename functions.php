@@ -951,7 +951,18 @@ function timellow_extract_video_src($html)
 
 function timellow_filter_content($html)
 {
-    return strip_tags($html, '<p><a>');
+    return wp_kses(
+        (string) $html,
+        array(
+            'p' => array(),
+            'a' => array(
+                'href' => true,
+                'title' => true,
+                'target' => true,
+                'rel' => true,
+            ),
+        )
+    );
 }
 
 function timellow_truncate_html_with_tags($html, $length)
@@ -966,24 +977,24 @@ function timellow_truncate_html_with_tags($html, $length)
         $char = mb_substr($html, $i, 1, 'UTF-8');
 
         if ($char === '<') {
-            $tag_end = mb_strpos($html, '>', $i);
+            $tag_end = mb_strpos($html, '>', $i, 'UTF-8');
             if ($tag_end !== false) {
                 $tag_content = mb_substr($html, $i, $tag_end - $i + 1, 'UTF-8');
                 $output .= $tag_content;
 
                 if (preg_match('/<(\w+)(?:\s|>)/i', $tag_content, $matches)) {
-                    $tag_name = $matches[1];
+                    $tag_name = strtolower($matches[1]);
                     if (!preg_match('/<\w+[^>]*\/>/i', $tag_content) && !preg_match('/<\/\w+>/i', $tag_content)) {
                         $tag_stack[] = $tag_name;
                     }
                 }
 
                 if (preg_match('/<\/(\w+)>/i', $tag_content, $matches)) {
-                    $tag_name = $matches[1];
+                    $tag_name = strtolower($matches[1]);
                     $reversed = array_reverse($tag_stack, true);
                     $key = array_search($tag_name, $reversed, true);
                     if ($key !== false) {
-                        array_splice($tag_stack, count($tag_stack) - 1 - $key, 1);
+                        array_splice($tag_stack, (int) $key, 1);
                     }
                 }
 
@@ -1412,12 +1423,13 @@ function timellow_is_post_ad($post_id)
     return get_post_meta($post_id, '_timellow_is_advertise', true) === '1';
 }
 
-function timellow_is_comment_related_to_top_comment($comment_id, $top_comment_id, $comment_map)
+function timellow_is_comment_related_to_top_comment($comment_id, $top_comment_id, $comment_map, $visited = array())
 {
-    if (!isset($comment_map[$comment_id])) {
+    if (!isset($comment_map[$comment_id]) || isset($visited[$comment_id])) {
         return false;
     }
 
+    $visited[$comment_id] = true;
     $comment = $comment_map[$comment_id];
 
     if ((int) $comment['parent'] === (int) $top_comment_id) {
@@ -1428,7 +1440,7 @@ function timellow_is_comment_related_to_top_comment($comment_id, $top_comment_id
         return false;
     }
 
-    return timellow_is_comment_related_to_top_comment($comment['parent'], $top_comment_id, $comment_map);
+    return timellow_is_comment_related_to_top_comment($comment['parent'], $top_comment_id, $comment_map, $visited);
 }
 
 function timellow_get_comment_user_group($comment)
@@ -2047,21 +2059,21 @@ function timellow_resolve_like_actor(WP_REST_Request $request)
         );
     }
 
-    $comment_author = (string) $request->get_param('comment_author');
-    $comment_email = (string) $request->get_param('comment_email');
-    $anonymous_id = (string) $request->get_param('anonymous_id');
+    $comment_author = sanitize_text_field((string) $request->get_param('comment_author'));
+    $comment_email = sanitize_email((string) $request->get_param('comment_email'));
+    $anonymous_id = sanitize_key((string) $request->get_param('anonymous_id'));
 
     if ($comment_email !== '') {
         return array(
             'key' => 'comment:' . sha1(strtolower(trim($comment_email)) . '|' . trim($comment_author)),
             'author' => $comment_author !== '' ? $comment_author : '匿名用户',
-            'email' => sanitize_email($comment_email),
+            'email' => $comment_email,
         );
     }
 
     if ($anonymous_id !== '') {
         return array(
-            'key' => 'anon:' . sanitize_key($anonymous_id),
+            'key' => 'anon:' . $anonymous_id,
             'author' => '匿名用户',
             'email' => '',
         );
@@ -2077,7 +2089,7 @@ function timellow_resolve_like_actor(WP_REST_Request $request)
 function timellow_get_like_actor_alias_keys(WP_REST_Request $request, $actor_key = '')
 {
     $alias_keys = array();
-    $comment_author = (string) $request->get_param('comment_author');
+    $comment_author = sanitize_text_field((string) $request->get_param('comment_author'));
     $comment_email = sanitize_email((string) $request->get_param('comment_email'));
     $anonymous_id = sanitize_key((string) $request->get_param('anonymous_id'));
 
@@ -2249,9 +2261,36 @@ function timellow_prepare_like_response($post_id, $actor_key = '')
     );
 }
 
+function timellow_post_is_accessible($post_id)
+{
+    $post = get_post($post_id);
+
+    if (!$post || !in_array($post->post_type, array('post', 'page', TIMELLOW_SHUOSHUO_POST_TYPE), true)) {
+        return false;
+    }
+
+    if ($post->post_status !== 'publish' && !current_user_can('read_post', $post->ID)) {
+        return false;
+    }
+
+    if (post_password_required($post) && !current_user_can('read_post', $post->ID)) {
+        return false;
+    }
+
+    return true;
+}
+
 function timellow_handle_get_likes(WP_REST_Request $request)
 {
     $post_id = (int) $request->get_param('cid');
+
+    if ($post_id <= 0 || !timellow_post_is_accessible($post_id)) {
+        return array(
+            'success' => false,
+            'message' => '内容不存在或无权访问',
+        );
+    }
+
     $actor = timellow_resolve_like_actor($request);
     $alias_keys = timellow_get_like_actor_alias_keys($request, $actor['key']);
 
@@ -2268,14 +2307,14 @@ function timellow_handle_toggle_like(WP_REST_Request $request)
     $actor = timellow_resolve_like_actor($request);
     $alias_keys = timellow_get_like_actor_alias_keys($request, $actor['key']);
 
-    timellow_maybe_migrate_like_actor_alias($post_id, $actor, $alias_keys);
-
-    if ($post_id <= 0 || $actor['key'] === '') {
+    if ($post_id <= 0 || $actor['key'] === '' || !timellow_post_is_accessible($post_id)) {
         return array(
             'success' => false,
             'message' => '点赞参数无效',
         );
     }
+
+    timellow_maybe_migrate_like_actor_alias($post_id, $actor, $alias_keys);
 
     $table = timellow_get_likes_table_name();
     $existing = $wpdb->get_var(
@@ -2398,7 +2437,7 @@ function timellow_resolve_attachment_id_from_url($url)
         array(
             'post_type' => 'attachment',
             'post_status' => 'inherit',
-            'posts_per_page' => 1,
+            'posts_per_page' => 20,
             'fields' => 'ids',
             'meta_query' => array(
                 array(
@@ -2410,11 +2449,19 @@ function timellow_resolve_attachment_id_from_url($url)
         )
     );
 
-    if (empty($attachments[0])) {
+    if (empty($attachments)) {
         return 0;
     }
 
-    return (int) $attachments[0];
+    foreach ($attachments as $candidate_id) {
+        $attached_file = (string) get_post_meta((int) $candidate_id, '_wp_attached_file', true);
+
+        if ($attached_file !== '' && wp_basename($attached_file) === $file_name) {
+            return (int) $candidate_id;
+        }
+    }
+
+    return 0;
 }
 
 function timellow_extract_frontend_post_text($content)
@@ -2529,6 +2576,10 @@ function timellow_collect_frontend_media_files($file_params)
             continue;
         }
 
+        if (empty($file['name']) || (isset($file['error']) && (int) $file['error'] === UPLOAD_ERR_NO_FILE)) {
+            continue;
+        }
+
         $media_files[$key] = $file;
     }
 
@@ -2621,8 +2672,11 @@ function timellow_upload_frontend_media($media_files, $post_id)
 
         $file_name = isset($file['name']) ? (string) $file['name'] : '';
         $file_type = isset($file['type']) ? (string) $file['type'] : '';
+        $checked_type = wp_check_filetype_and_ext($file['tmp_name'], $file_name);
         $detected_type = wp_check_filetype($file_name);
-        $mime_type = $file_type !== '' ? $file_type : (isset($detected_type['type']) ? (string) $detected_type['type'] : '');
+        $mime_type = !empty($checked_type['type'])
+            ? (string) $checked_type['type']
+            : (!empty($detected_type['type']) ? (string) $detected_type['type'] : $file_type);
         $is_image = strpos($mime_type, 'image/') === 0;
         $is_video = strpos($mime_type, 'video/') === 0;
 
@@ -2656,6 +2710,17 @@ function timellow_upload_frontend_media($media_files, $post_id)
             timellow_cleanup_uploaded_attachments($attachment_ids);
 
             return $attachment_id;
+        }
+
+        $stored_mime = (string) get_post_mime_type($attachment_id);
+        $stored_is_image = strpos($stored_mime, 'image/') === 0;
+        $stored_is_video = strpos($stored_mime, 'video/') === 0;
+
+        if (!$stored_is_image && !$stored_is_video) {
+            $attachment_ids[] = $attachment_id;
+            timellow_cleanup_uploaded_attachments($attachment_ids);
+
+            return new WP_Error('timellow_media_invalid', '仅支持上传图片或视频');
         }
 
         $attachment_url = wp_get_attachment_url($attachment_id);
@@ -2762,6 +2827,122 @@ function timellow_prepare_frontend_library_media($attachment_ids)
         'attachment_ids' => $validated_attachment_ids,
         'cleanup_attachment_ids' => array(),
     );
+}
+
+function timellow_merge_frontend_media_payload($base_media, $incoming_media)
+{
+    $base_media = is_array($base_media) ? $base_media : array();
+    $incoming_media = is_array($incoming_media) ? $incoming_media : array();
+
+    $merged = array(
+        'images' => array(),
+        'video' => null,
+        'attachment_ids' => array(),
+        'cleanup_attachment_ids' => array(),
+    );
+
+    foreach ((array) ($base_media['images'] ?? array()) as $image) {
+        if (is_array($image) && !empty($image['url'])) {
+            $merged['images'][] = $image;
+        }
+    }
+
+    foreach ((array) ($incoming_media['images'] ?? array()) as $image) {
+        if (is_array($image) && !empty($image['url'])) {
+            $merged['images'][] = $image;
+        }
+    }
+
+    $base_video = !empty($base_media['video']) && is_array($base_media['video']) && !empty($base_media['video']['url'])
+        ? $base_media['video']
+        : null;
+    $incoming_video = !empty($incoming_media['video']) && is_array($incoming_media['video']) && !empty($incoming_media['video']['url'])
+        ? $incoming_media['video']
+        : null;
+
+    if ($base_video !== null && $incoming_video !== null) {
+        return new WP_Error('timellow_video_limit', '只能选择 1 个视频，且不能与图片混选');
+    }
+
+    $merged['video'] = $incoming_video !== null ? $incoming_video : $base_video;
+
+    $merged['attachment_ids'] = array_values(
+        array_unique(
+            array_filter(
+                array_map(
+                    'absint',
+                    array_merge(
+                        (array) ($base_media['attachment_ids'] ?? array()),
+                        (array) ($incoming_media['attachment_ids'] ?? array())
+                    )
+                )
+            )
+        )
+    );
+
+    $merged['cleanup_attachment_ids'] = array_values(
+        array_unique(
+            array_filter(
+                array_map(
+                    'absint',
+                    array_merge(
+                        (array) ($base_media['cleanup_attachment_ids'] ?? array()),
+                        (array) ($incoming_media['cleanup_attachment_ids'] ?? array())
+                    )
+                )
+            )
+        )
+    );
+
+    if ($merged['video'] !== null && !empty($merged['images'])) {
+        return new WP_Error('timellow_attachment_mix', '选择视频后不能再添加图片');
+    }
+
+    if (count($merged['images']) > 9) {
+        return new WP_Error('timellow_attachment_image_limit', '最多只能选择 9 张图片');
+    }
+
+    return $merged;
+}
+
+function timellow_resolve_frontend_submission_media($attachment_ids, $media_files, $post_id)
+{
+    $empty_media = array(
+        'images' => array(),
+        'video' => null,
+        'attachment_ids' => array(),
+        'cleanup_attachment_ids' => array(),
+    );
+
+    $library_media = !empty($attachment_ids)
+        ? timellow_prepare_frontend_library_media($attachment_ids)
+        : $empty_media;
+
+    if (is_wp_error($library_media)) {
+        return $library_media;
+    }
+
+    if (!empty($media_files) && $library_media['video'] !== null) {
+        return new WP_Error('timellow_attachment_mix', '选择视频后不能再添加媒体');
+    }
+
+    $uploaded_media = !empty($media_files)
+        ? timellow_upload_frontend_media($media_files, (int) $post_id)
+        : $empty_media;
+
+    if (is_wp_error($uploaded_media)) {
+        return $uploaded_media;
+    }
+
+    $media = timellow_merge_frontend_media_payload($library_media, $uploaded_media);
+
+    if (is_wp_error($media)) {
+        timellow_cleanup_uploaded_attachments($uploaded_media['cleanup_attachment_ids']);
+
+        return $media;
+    }
+
+    return $media;
 }
 
 function timellow_attach_media_to_post($attachment_ids, $post_id)
@@ -2916,18 +3097,7 @@ function timellow_handle_update_post(WP_REST_Request $request)
         );
     }
 
-    if (!empty($attachment_ids)) {
-        $media = timellow_prepare_frontend_library_media($attachment_ids);
-    } elseif (!empty($media_files)) {
-        $media = timellow_upload_frontend_media($media_files, $post_id);
-    } else {
-        $media = array(
-            'images' => array(),
-            'video' => null,
-            'attachment_ids' => array(),
-            'cleanup_attachment_ids' => array(),
-        );
-    }
+    $media = timellow_resolve_frontend_submission_media($attachment_ids, $media_files, $post_id);
 
     if (is_wp_error($media)) {
         return array(
@@ -2974,7 +3144,7 @@ function timellow_handle_update_post(WP_REST_Request $request)
         delete_post_thumbnail($post_id);
     }
 
-    $redirect = $return_url !== '' ? $return_url : home_url('/');
+    $redirect = $return_url !== '' ? wp_validate_redirect($return_url, home_url('/')) : home_url('/');
 
     if ($status === 'private') {
         $private_url = get_permalink($post_id);
@@ -3067,6 +3237,13 @@ function timellow_handle_delete_post(WP_REST_Request $request)
 
 function timellow_handle_create_post(WP_REST_Request $request)
 {
+    if (!timellow_verify_rest_nonce($request)) {
+        return array(
+            'success' => false,
+            'message' => '请求已过期，请刷新页面后重试',
+        );
+    }
+
     if (!timellow_user_can_frontend_post()) {
         return array(
             'success' => false,
@@ -3119,11 +3296,7 @@ function timellow_handle_create_post(WP_REST_Request $request)
         );
     }
 
-    if (!empty($attachment_ids)) {
-        $media = timellow_prepare_frontend_library_media($attachment_ids);
-    } else {
-        $media = timellow_upload_frontend_media($media_files, (int) $post_id);
-    }
+    $media = timellow_resolve_frontend_submission_media($attachment_ids, $media_files, (int) $post_id);
 
     if (is_wp_error($media)) {
         wp_delete_post((int) $post_id, true);
@@ -3219,6 +3392,28 @@ function timellow_handle_add_comment(WP_REST_Request $request)
             'success' => false,
             'message' => '请填写必要信息',
         );
+    }
+
+    if (!timellow_post_is_accessible($post_id)) {
+        return array(
+            'success' => false,
+            'message' => '文章不存在或无权评论',
+        );
+    }
+
+    if ($parent > 0) {
+        $parent_comment = get_comment($parent);
+
+        if (
+            !$parent_comment ||
+            (int) $parent_comment->comment_post_ID !== $post_id ||
+            (string) $parent_comment->comment_approved !== '1'
+        ) {
+            return array(
+                'success' => false,
+                'message' => '回复的评论不存在',
+            );
+        }
     }
 
     if (!is_user_logged_in() && ($author === '' || $email === '')) {

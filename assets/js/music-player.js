@@ -160,7 +160,9 @@ class MusicPlayer {
         if (!this.audio.duration) return;
 
         const rect = this.progressBar.getBoundingClientRect();
-        const percent = (e.clientX - rect.left) / rect.width;
+        if (!rect.width) return;
+
+        const percent = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
         this.audio.currentTime = percent * this.audio.duration;
     }
 }

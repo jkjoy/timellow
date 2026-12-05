@@ -205,6 +205,7 @@ function loadNextPage(state, scrollloadInstance, postSelector) {
                             if (!this.dataset.musicPlayerInitialized) {
                                 const player = new MusicPlayer(this);
                                 window.IcefoxMusicManager.register(player);
+                                this.dataset.musicPlayerInitialized = 'true';
                             }
                         });
                     }
@@ -320,7 +321,7 @@ function loadLikeData(cid, $container) {
     const commentAuthor = localStorage.getItem('timellow_comment_author') || '';
     const commentEmail = localStorage.getItem('timellow_comment_email') || '';
 
-    let url = window.TIMELLOW_CONFIG.actionUrl + '?do=getLikes&cid=' + cid + '&anonymous_id=' + encodeURIComponent(anonymousId);
+    let url = window.TIMELLOW_CONFIG.actionUrl + '?do=getLikes&cid=' + encodeURIComponent(cid) + '&anonymous_id=' + encodeURIComponent(anonymousId);
 
     // 如果有评论用户信息,携带到请求中
     if (commentAuthor && commentEmail) {
@@ -357,7 +358,7 @@ function doToggleLike(cid, $container) {
     const commentAuthor = localStorage.getItem('timellow_comment_author') || '';
     const commentEmail = localStorage.getItem('timellow_comment_email') || '';
 
-    let url = window.TIMELLOW_CONFIG.actionUrl + '?do=like&cid=' + cid + '&anonymous_id=' + encodeURIComponent(anonymousId);
+    let url = window.TIMELLOW_CONFIG.actionUrl + '?do=like&cid=' + encodeURIComponent(cid) + '&anonymous_id=' + encodeURIComponent(anonymousId);
 
     // 如果有评论用户信息,携带到请求中
     if (commentAuthor && commentEmail) {
@@ -509,7 +510,7 @@ window.toggleLike = function(event, cid) {
     }
 };
 function printCopyright() {
-    console.log('%cTimellow主题 By imsun v1.0.10 %chttps://imsun.de', 'color: white;  background-color: #99cc99; padding: 10px;', 'color: white; background-color: #ff6666; padding: 10px;');
+    console.log('%cTimellow主题 By imsun v1.0.11 %chttps://imsun.de', 'color: white;  background-color: #99cc99; padding: 10px;', 'color: white; background-color: #ff6666; padding: 10px;');
 }
 /**
  * 回到顶部功能

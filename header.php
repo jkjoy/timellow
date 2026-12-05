@@ -480,7 +480,7 @@ if ($timellow_comment_user instanceof WP_User) {
                     const identity = this.getCommentIdentityState();
 
                     form.innerHTML = `
-                        <div class="reply-form" x-data="{replyAuthor: '${this.escapeHtml(identity.author)}', replyEmail: '${this.escapeHtml(identity.email)}', replyUrl: '${this.escapeHtml(identity.url)}', replyIdentityExpanded: ${identity.hasStoredIdentity ? 'false' : 'true'}, replyContent: '', emojiPickerShow: false, currentEmojiTab: '表情'}">
+                        <div class="reply-form" x-data="{replyAuthor: ${this.escapeHtml(JSON.stringify(identity.author || ''))}, replyEmail: ${this.escapeHtml(JSON.stringify(identity.email || ''))}, replyUrl: ${this.escapeHtml(JSON.stringify(identity.url || ''))}, replyIdentityExpanded: ${identity.hasStoredIdentity ? 'false' : 'true'}, replyContent: '', emojiPickerShow: false, currentEmojiTab: '表情'}">
                             <div class="reply-form-header">
                                 <strong>发表评论</strong>
                                 <button type="button" class="reply-form-close">×</button>
@@ -605,9 +605,9 @@ if ($timellow_comment_user instanceof WP_User) {
                     const identity = this.getCommentIdentityState();
 
                     form.innerHTML = `
-                        <div class="reply-form" x-data="{replyAuthor: '${this.escapeHtml(identity.author)}', replyEmail: '${this.escapeHtml(identity.email)}', replyUrl: '${this.escapeHtml(identity.url)}', replyIdentityExpanded: ${identity.hasStoredIdentity ? 'false' : 'true'}, replyContent: '', emojiPickerShow: false, currentEmojiTab: '表情'}">
+                        <div class="reply-form" x-data="{replyAuthor: ${this.escapeHtml(JSON.stringify(identity.author || ''))}, replyEmail: ${this.escapeHtml(JSON.stringify(identity.email || ''))}, replyUrl: ${this.escapeHtml(JSON.stringify(identity.url || ''))}, replyIdentityExpanded: ${identity.hasStoredIdentity ? 'false' : 'true'}, replyContent: '', emojiPickerShow: false, currentEmojiTab: '表情'}">
                             <div class="reply-form-header">
-                                <strong>回复 ${authorName}</strong>
+                                <strong>回复 ${this.escapeHtml(authorName)}</strong>
                                 <button type="button" class="reply-form-close">×</button>
                             </div>
                             <form>
@@ -767,13 +767,16 @@ if ($timellow_comment_user instanceof WP_User) {
                     const isAdmin = commentData.userGroup === 'administrator';
                     const authorBadge = isAdmin ? '<span class="author-badge">作者</span>' : '';
                     const deleteButton = this.getCommentDeleteButtonHtml(postId, commentData.coid);
+                    const safeAuthorJs = this.escapeHtml(JSON.stringify(String(commentData.author || '')));
+                    const safeCommentUrl = this.escapeHtml(this.sanitizeUrl(commentData.url));
+                    commentItem.dataset.parentId = String(commentData.parent || 0);
 
                     if (!commentData.parent || commentData.parent == 0) {
                         commentItem.innerHTML = `
-                            <a href="${commentData.url || '#'}">${this.escapeHtml(commentData.author)}</a>
+                            <a href="${safeCommentUrl}">${this.escapeHtml(commentData.author)}</a>
                             ${authorBadge}
                             <span>:</span>
-                            <span class="cursor-help pcc-comment-content" @click="showReplyForm($event, '${postId}', '${commentData.coid}', '${this.escapeHtml(commentData.author)}')">${this.escapeHtml(commentData.text)}</span>
+                            <span class="cursor-help pcc-comment-content" @click="showReplyForm($event, '${postId}', '${commentData.coid}', ${safeAuthorJs})">${this.escapeHtml(commentData.text)}</span>
                             ${deleteButton}
                         `;
                     } else {
@@ -786,7 +789,7 @@ if ($timellow_comment_user instanceof WP_User) {
                             const parentLink = parentComment.querySelector('a');
                             if (parentLink) {
                                 parentAuthor = parentLink.textContent;
-                                parentUrl = parentLink.href;
+                                parentUrl = parentLink.getAttribute('href') || '#';
                             }
 
                             const parentBadge = parentComment.querySelector('.author-badge');
@@ -796,13 +799,13 @@ if ($timellow_comment_user instanceof WP_User) {
                         }
 
                         commentItem.innerHTML = `
-                            <a href="${commentData.url || '#'}">${this.escapeHtml(commentData.author)}</a>
+                            <a href="${safeCommentUrl}">${this.escapeHtml(commentData.author)}</a>
                             ${authorBadge}
                             <span>回复</span>
-                            <a href="${parentUrl}">${this.escapeHtml(parentAuthor)}</a>
+                            <a href="${this.escapeHtml(this.sanitizeUrl(parentUrl))}">${this.escapeHtml(parentAuthor)}</a>
                             ${parentAuthorBadge}
                             <span>:</span>
-                            <span class="cursor-help pcc-comment-content" @click="showReplyForm($event, '${postId}', '${commentData.coid}', '${this.escapeHtml(commentData.author)}')">${this.escapeHtml(commentData.text)}</span>
+                            <span class="cursor-help pcc-comment-content" @click="showReplyForm($event, '${postId}', '${commentData.coid}', ${safeAuthorJs})">${this.escapeHtml(commentData.text)}</span>
                             ${deleteButton}
                         `;
                     }
@@ -815,8 +818,12 @@ if ($timellow_comment_user instanceof WP_User) {
                         }
                     } else {
                         const parentComment = targetCommentList.querySelector(`[data-comment-id="${commentData.parent}"]`);
-                        if (parentComment && parentComment.nextSibling) {
-                            targetCommentList.insertBefore(commentItem, parentComment.nextSibling);
+                        if (parentComment) {
+                            let insertBeforeNode = parentComment.nextElementSibling;
+                            while (insertBeforeNode && this.isReplyCommentElement(insertBeforeNode)) {
+                                insertBeforeNode = insertBeforeNode.nextElementSibling;
+                            }
+                            targetCommentList.insertBefore(commentItem, insertBeforeNode);
                         } else {
                             targetCommentList.appendChild(commentItem);
                         }
@@ -827,10 +834,49 @@ if ($timellow_comment_user instanceof WP_User) {
                     }
                 },
 
+                isReplyCommentElement(element) {
+                    if (!element) {
+                        return false;
+                    }
+
+                    if (element.dataset && element.dataset.parentId && element.dataset.parentId !== '0') {
+                        return true;
+                    }
+
+                    return Array.from(element.children || []).some(
+                        (child) => child.tagName === 'SPAN' && child.textContent === '回复'
+                    );
+                },
+
+                sanitizeUrl(url) {
+                    if (typeof url !== 'string') {
+                        return '#';
+                    }
+
+                    const trimmed = url.trim();
+                    if (!trimmed || trimmed === '#') {
+                        return '#';
+                    }
+
+                    try {
+                        const parsed = new URL(trimmed, window.location.origin);
+                        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                            return parsed.href;
+                        }
+                    } catch (error) {
+                        return '#';
+                    }
+
+                    return '#';
+                },
+
                 escapeHtml(text) {
-                    const div = document.createElement('div');
-                    div.textContent = text;
-                    return div.innerHTML;
+                    return String(text ?? '')
+                        .replace(/&/g, '&amp;')
+                        .replace(/</g, '&lt;')
+                        .replace(/>/g, '&gt;')
+                        .replace(/"/g, '&quot;')
+                        .replace(/'/g, '&#39;');
                 },
 
                 hidePostTimeCommentModal(postId) {
@@ -844,7 +890,13 @@ if ($timellow_comment_user instanceof WP_User) {
                 },
 
                 handleClickOutside(event) {
-                    if (this.activeCommentId && !event.target.closest('.reply-form-container') && !event.target.closest('.pcc-comment-content') && !event.target.closest('.ptcm-comment')) {
+                    if (
+                        this.activeCommentId &&
+                        !event.target.closest('.reply-form-container') &&
+                        !event.target.closest('.pcc-comment-content') &&
+                        !event.target.closest('.ptcm-comment') &&
+                        !event.target.closest('.timellow-dialog-modal')
+                    ) {
                         this.removeReplyForm();
                     }
 
