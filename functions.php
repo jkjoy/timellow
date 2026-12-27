@@ -21,6 +21,14 @@ function timellow_get_default_options()
         'tencent_map_key' => '',
         'beian_info' => '',
         'auto_collapse' => '1',
+        'music_enabled' => '1',
+        'music_source' => 'netease',
+        'music_autoplay' => '0',
+        'music_order' => 'list',
+        'netease_music_type' => 'playlist',
+        'netease_music_id' => '',
+        'netease_meting_api' => '',
+        'local_music_list' => '',
         'custom_css' => '',
         'custom_js' => '',
         'analytics' => '',
@@ -558,6 +566,199 @@ function timellow_sanitize_raw_text($value)
     return is_string($value) ? trim($value) : '';
 }
 
+function timellow_is_music_player_enabled()
+{
+    return (string) timellow_get_option('music_enabled') !== '0';
+}
+
+function timellow_sanitize_music_source($value)
+{
+    return in_array($value, array('netease', 'local'), true) ? $value : 'netease';
+}
+
+function timellow_sanitize_music_order($value)
+{
+    return in_array($value, array('list', 'random', 'single'), true) ? $value : 'list';
+}
+
+function timellow_sanitize_netease_music_type($value)
+{
+    return $value === 'song' ? 'song' : 'playlist';
+}
+
+function timellow_parse_raw_local_music_items($value)
+{
+    if (is_array($value)) {
+        $raw_items = $value;
+    } elseif (is_string($value) && trim($value) !== '') {
+        $trimmed = trim($value);
+        $decoded = json_decode($trimmed, true);
+
+        if (is_array($decoded)) {
+            $raw_items = $decoded;
+        } else {
+            $raw_items = array();
+            $lines = preg_split('/\r\n|\r|\n/', $trimmed);
+
+            foreach ((array) $lines as $line) {
+                $line = trim((string) $line);
+
+                if ($line === '') {
+                    continue;
+                }
+
+                if (strpos($line, '|') !== false) {
+                    $parts = array_map('trim', explode('|', $line));
+                    $raw_items[] = array(
+                        'title' => isset($parts[0]) ? $parts[0] : '',
+                        'artist' => isset($parts[1]) ? $parts[1] : '',
+                        'url' => isset($parts[2]) ? $parts[2] : '',
+                        'cover' => isset($parts[3]) ? $parts[3] : '',
+                    );
+                } else {
+                    $raw_items[] = array(
+                        'title' => '',
+                        'artist' => '',
+                        'url' => $line,
+                        'cover' => '',
+                    );
+                }
+            }
+        }
+    } else {
+        return array();
+    }
+
+    $normalized = array();
+
+    foreach ($raw_items as $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+
+        $url = isset($item['url']) ? esc_url_raw(trim((string) $item['url'])) : '';
+
+        if ($url === '') {
+            continue;
+        }
+
+        $title = isset($item['title']) ? sanitize_text_field(trim((string) $item['title'])) : '';
+
+        if ($title === '') {
+            $path = (string) wp_parse_url($url, PHP_URL_PATH);
+            $basename = $path !== '' ? wp_basename($path) : '';
+            $filename = $basename !== '' ? preg_replace('/\.[a-zA-Z0-9]+$/', '', rawurldecode($basename)) : '';
+            $title = sanitize_text_field(trim((string) $filename));
+        }
+
+        if ($title === '') {
+            $title = '未命名曲目';
+        }
+
+        $artist = isset($item['artist']) ? sanitize_text_field(trim((string) $item['artist'])) : '';
+        $cover = isset($item['cover']) ? esc_url_raw(trim((string) $item['cover'])) : '';
+
+        $normalized[] = array(
+            'title' => $title,
+            'artist' => $artist,
+            'url' => $url,
+            'cover' => $cover,
+        );
+    }
+
+    return $normalized;
+}
+
+function timellow_sanitize_local_music_list($value)
+{
+    $items = timellow_parse_raw_local_music_items(is_string($value) ? wp_unslash($value) : $value);
+
+    if (empty($items)) {
+        return '';
+    }
+
+    $encoded = wp_json_encode($items, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+    return is_string($encoded) ? $encoded : '';
+}
+
+function timellow_enqueue_customizer_control_assets()
+{
+    wp_enqueue_media();
+}
+add_action('customize_controls_enqueue_scripts', 'timellow_enqueue_customizer_control_assets');
+
+function timellow_print_customizer_control_scripts()
+{
+    ?>
+    <script>
+    (function($) {
+        if (!window.wp || !window.wp.customize) {
+            return;
+        }
+
+        wp.customize.bind('ready', function() {
+            function syncMusicControlVisibility() {
+                var enabledSetting = wp.customize('timellow_music_enabled');
+                var sourceSetting = wp.customize('timellow_music_source');
+                if (!enabledSetting || !sourceSetting) {
+                    return;
+                }
+
+                var isEnabled = String(enabledSetting.get()) !== '0';
+                var source = String(sourceSetting.get() || 'netease');
+
+                var commonControls = [
+                    'timellow_music_source',
+                    'timellow_music_autoplay',
+                    'timellow_music_order'
+                ];
+                var neteaseControls = [
+                    'timellow_netease_music_type',
+                    'timellow_netease_music_id',
+                    'timellow_netease_meting_api'
+                ];
+                var localControls = [
+                    'timellow_local_music_list'
+                ];
+
+                commonControls.forEach(function(id) {
+                    var ctrl = wp.customize.control(id);
+                    if (ctrl) {
+                        ctrl.active.set(isEnabled);
+                    }
+                });
+
+                neteaseControls.forEach(function(id) {
+                    var ctrl = wp.customize.control(id);
+                    if (ctrl) {
+                        ctrl.active.set(isEnabled && source === 'netease');
+                    }
+                });
+
+                localControls.forEach(function(id) {
+                    var ctrl = wp.customize.control(id);
+                    if (ctrl) {
+                        ctrl.active.set(isEnabled && source === 'local');
+                    }
+                });
+            }
+
+            wp.customize('timellow_music_enabled', function(setting) {
+                setting.bind(syncMusicControlVisibility);
+            });
+            wp.customize('timellow_music_source', function(setting) {
+                setting.bind(syncMusicControlVisibility);
+            });
+
+            syncMusicControlVisibility();
+        });
+    })(jQuery);
+    </script>
+    <?php
+}
+add_action('customize_controls_print_footer_scripts', 'timellow_print_customizer_control_scripts');
+
 function timellow_register_customizer($wp_customize)
 {
     $wp_customize->add_section(
@@ -656,6 +857,427 @@ function timellow_register_customizer($wp_customize)
             'choices' => array(
                 '1' => '是',
                 '0' => '否',
+            ),
+        )
+    );
+
+    if (class_exists('WP_Customize_Control') && !class_exists('Timellow_Customize_Local_Music_Control')) {
+        class Timellow_Customize_Local_Music_Control extends WP_Customize_Control
+        {
+            public $type = 'timellow_local_music';
+
+            public function render_content()
+            {
+                $control_uid = 'timellow-local-music-' . sanitize_html_class($this->id);
+                ?>
+                <div class="timellow-customizer-music-control" id="<?php echo esc_attr($control_uid); ?>">
+                    <?php if (!empty($this->label)) : ?>
+                        <span class="customize-control-title"><?php echo esc_html($this->label); ?></span>
+                    <?php endif; ?>
+                    <?php if (!empty($this->description)) : ?>
+                        <span class="description customize-control-description"><?php echo esc_html($this->description); ?></span>
+                    <?php endif; ?>
+
+                    <input type="hidden" class="timellow-local-music-store" <?php $this->link(); ?> value="<?php echo esc_attr($this->value()); ?>">
+
+                    <div class="timellow-cm-toolbar" style="display:flex;gap:8px;margin:10px 0;">
+                        <button type="button" class="button button-primary timellow-cm-pick-audio">从媒体库选择音频</button>
+                        <button type="button" class="button timellow-cm-add-empty">手动添加</button>
+                    </div>
+
+                    <div class="timellow-cm-items" style="display:flex;flex-direction:column;gap:10px;"></div>
+                </div>
+
+                <script>
+                (function($) {
+                    var $root = $('#<?php echo esc_js($control_uid); ?>');
+                    if (!$root.length || $root.data('initialized')) {
+                        return;
+                    }
+                    $root.data('initialized', true);
+
+                    var $store = $root.find('.timellow-local-music-store');
+                    var $list = $root.find('.timellow-cm-items');
+                    var items = [];
+
+                    function parseInitialValue(raw) {
+                        if (!raw || typeof raw !== 'string') {
+                            return [];
+                        }
+                        var trimmed = raw.trim();
+                        if (!trimmed) {
+                            return [];
+                        }
+                        try {
+                            var parsed = JSON.parse(trimmed);
+                            if (Array.isArray(parsed)) {
+                                return parsed.map(function(item) {
+                                    return {
+                                        title: item && item.title ? String(item.title) : '',
+                                        artist: item && item.artist ? String(item.artist) : '',
+                                        url: item && item.url ? String(item.url) : '',
+                                        cover: item && item.cover ? String(item.cover) : ''
+                                    };
+                                });
+                            }
+                        } catch (e) {}
+
+                        return trimmed.split(/\r\n|\r|\n/).map(function(line) {
+                            var parts = line.split('|').map(function(p) { return p.trim(); });
+                            if (parts.length >= 3) {
+                                return {
+                                    title: parts[0] || '',
+                                    artist: parts[1] || '',
+                                    url: parts[2] || '',
+                                    cover: parts[3] || ''
+                                };
+                            }
+                            return {
+                                title: '',
+                                artist: '',
+                                url: line.trim(),
+                                cover: ''
+                            };
+                        }).filter(function(item) {
+                            return item.url !== '';
+                        });
+                    }
+
+                    function commit() {
+                        var validItems = items.filter(function(item) {
+                            return item && String(item.url || '').trim() !== '';
+                        });
+                        var serialized = validItems.length > 0 ? JSON.stringify(validItems) : '';
+                        $store.val(serialized).trigger('change');
+                    }
+
+                    function render() {
+                        $list.empty();
+
+                        if (items.length === 0) {
+                            $list.append(
+                                $('<div style="padding:12px;border:1px dashed #c3c4c7;border-radius:6px;color:#646970;font-size:12px;text-align:center;">暂无本地音乐，点击上方按钮添加曲目</div>')
+                            );
+                            return;
+                        }
+
+                        items.forEach(function(item, index) {
+                            var $card = $('<div class="timellow-cm-card" style="background:#fff;border:1px solid #dcdcde;border-radius:6px;padding:10px;"></div>');
+                            var $header = $('<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"></div>');
+                            $header.append($('<strong style="font-size:12px;color:#1d2327;"></strong>').text('曲目 #' + (index + 1)));
+
+                            var $actions = $('<div style="display:flex;gap:4px;"></div>');
+                            if (index > 0) {
+                                var $up = $('<button type="button" class="button button-small">↑</button>');
+                                $up.on('click', function() {
+                                    var temp = items[index - 1];
+                                    items[index - 1] = items[index];
+                                    items[index] = temp;
+                                    render();
+                                    commit();
+                                });
+                                $actions.append($up);
+                            }
+                            if (index < items.length - 1) {
+                                var $down = $('<button type="button" class="button button-small">↓</button>');
+                                $down.on('click', function() {
+                                    var temp = items[index + 1];
+                                    items[index + 1] = items[index];
+                                    items[index] = temp;
+                                    render();
+                                    commit();
+                                });
+                                $actions.append($down);
+                            }
+                            var $remove = $('<button type="button" class="button button-small button-link-delete" style="color:#b32d2e;">删除</button>');
+                            $remove.on('click', function() {
+                                items.splice(index, 1);
+                                render();
+                                commit();
+                            });
+                            $actions.append($remove);
+                            $header.append($actions);
+                            $card.append($header);
+
+                            function createField(placeholder, key, mediaType, btnText) {
+                                var $row = $('<div style="display:flex;gap:6px;margin-bottom:6px;"></div>');
+                                var $input = $('<input type="text" style="flex:1;min-width:0;font-size:12px;">')
+                                    .attr('placeholder', placeholder)
+                                    .val(item[key] || '');
+
+                                $input.on('input change', function() {
+                                    items[index][key] = $(this).val();
+                                    commit();
+                                });
+                                $row.append($input);
+
+                                if (mediaType && window.wp && window.wp.media) {
+                                    var $pick = $('<button type="button" class="button button-small"></button>').text(btnText);
+                                    $pick.on('click', function(e) {
+                                        e.preventDefault();
+                                        var frame = wp.media({
+                                            title: btnText,
+                                            library: { type: mediaType },
+                                            multiple: false
+                                        });
+                                        frame.on('select', function() {
+                                            var att = frame.state().get('selection').first().toJSON();
+                                            if (att && att.url) {
+                                                items[index][key] = att.url;
+                                                if (mediaType === 'audio') {
+                                                    if (!items[index].title && (att.title || att.filename)) {
+                                                        items[index].title = att.title || att.filename.replace(/\.[^/.]+$/, '');
+                                                    }
+                                                    if (!items[index].artist && att.meta && att.meta.artist) {
+                                                        items[index].artist = att.meta.artist;
+                                                    }
+                                                    if (!items[index].cover && att.image && att.image.src && att.image.src.indexOf('media/audio.png') === -1) {
+                                                        items[index].cover = att.image.src;
+                                                    }
+                                                }
+                                                render();
+                                                commit();
+                                            }
+                                        });
+                                        frame.open();
+                                    });
+                                    $row.append($pick);
+                                }
+
+                                return $row;
+                            }
+
+                            $card.append(createField('歌曲名称', 'title'));
+                            $card.append(createField('歌手名称', 'artist'));
+                            $card.append(createField('音频地址 (https://...)', 'url', 'audio', '选音频'));
+                            $card.append(createField('封面地址 (可选)', 'cover', 'image', '选封面'));
+
+                            $list.append($card);
+                        });
+                    }
+
+                    $root.find('.timellow-cm-pick-audio').on('click', function(e) {
+                        e.preventDefault();
+                        if (!window.wp || !window.wp.media) {
+                            items.push({ title: '', artist: '', url: '', cover: '' });
+                            render();
+                            return;
+                        }
+
+                        var frame = wp.media({
+                            title: '选择本地音乐（可多选）',
+                            button: { text: '添加到播放列表' },
+                            library: { type: 'audio' },
+                            multiple: true
+                        });
+
+                        frame.on('select', function() {
+                            var selection = frame.state().get('selection').toJSON();
+                            selection.forEach(function(att) {
+                                if (!att || !att.url) {
+                                    return;
+                                }
+                                var coverUrl = '';
+                                if (att.image && att.image.src && att.image.src.indexOf('media/audio.png') === -1 && att.image.src.indexOf('images/media/') === -1) {
+                                    coverUrl = att.image.src;
+                                }
+                                items.push({
+                                    title: att.title || (att.filename ? att.filename.replace(/\.[^/.]+$/, '') : '未命名曲目'),
+                                    artist: (att.meta && att.meta.artist) ? String(att.meta.artist) : '',
+                                    url: att.url,
+                                    cover: coverUrl
+                                });
+                            });
+                            render();
+                            commit();
+                        });
+
+                        frame.open();
+                    });
+
+                    $root.find('.timellow-cm-add-empty').on('click', function(e) {
+                        e.preventDefault();
+                        items.push({ title: '', artist: '', url: '', cover: '' });
+                        render();
+                    });
+
+                    items = parseInitialValue($store.val());
+                    render();
+                })(jQuery);
+                </script>
+                <?php
+            }
+        }
+    }
+
+    $wp_customize->add_setting(
+        'timellow_music_enabled',
+        array(
+            'default' => timellow_get_default_options()['music_enabled'],
+            'sanitize_callback' => function ($value) {
+                return $value === '0' ? '0' : '1';
+            },
+        )
+    );
+    $wp_customize->add_control(
+        'timellow_music_enabled',
+        array(
+            'section' => 'timellow_theme_options',
+            'label' => '启用顶部音乐播放器',
+            'description' => '开启后在页面顶部右侧显示音乐播放按钮，切换站内页面不会中断播放。',
+            'type' => 'radio',
+            'choices' => array(
+                '1' => '是',
+                '0' => '否',
+            ),
+        )
+    );
+
+    $wp_customize->add_setting(
+        'timellow_music_source',
+        array(
+            'default' => timellow_get_default_options()['music_source'],
+            'sanitize_callback' => 'timellow_sanitize_music_source',
+        )
+    );
+    $wp_customize->add_control(
+        'timellow_music_source',
+        array(
+            'section' => 'timellow_theme_options',
+            'label' => '音乐音源类型',
+            'type' => 'radio',
+            'choices' => array(
+                'netease' => '网易云音乐',
+                'local' => '本地音乐',
+            ),
+        )
+    );
+
+    $wp_customize->add_setting(
+        'timellow_netease_music_type',
+        array(
+            'default' => timellow_get_default_options()['netease_music_type'],
+            'sanitize_callback' => 'timellow_sanitize_netease_music_type',
+        )
+    );
+    $wp_customize->add_control(
+        'timellow_netease_music_type',
+        array(
+            'section' => 'timellow_theme_options',
+            'label' => '网易云解析类型',
+            'type' => 'radio',
+            'choices' => array(
+                'playlist' => '歌单',
+                'song' => '单曲',
+            ),
+        )
+    );
+
+    $wp_customize->add_setting(
+        'timellow_netease_music_id',
+        array(
+            'default' => timellow_get_default_options()['netease_music_id'],
+            'sanitize_callback' => 'sanitize_text_field',
+        )
+    );
+    $wp_customize->add_control(
+        'timellow_netease_music_id',
+        array(
+            'section' => 'timellow_theme_options',
+            'label' => '网易云歌单/单曲 ID 或分享链接',
+            'description' => '支持直接填写数字 ID 或粘贴网易云歌单/单曲链接（单曲模式支持英文逗号分隔多个 ID）。',
+            'type' => 'text',
+        )
+    );
+
+    $wp_customize->add_setting(
+        'timellow_netease_meting_api',
+        array(
+            'default' => timellow_get_default_options()['netease_meting_api'],
+            'sanitize_callback' => 'esc_url_raw',
+        )
+    );
+    $wp_customize->add_control(
+        'timellow_netease_meting_api',
+        array(
+            'section' => 'timellow_theme_options',
+            'label' => '自定义 Meting API 地址（可选）',
+            'description' => '留空则由服务端自动解析网易云音源；如需自定义解析源，可填写兼容 Meting 格式的 API 地址。',
+            'type' => 'url',
+        )
+    );
+
+    $wp_customize->add_setting(
+        'timellow_local_music_list',
+        array(
+            'default' => timellow_get_default_options()['local_music_list'],
+            'sanitize_callback' => 'timellow_sanitize_local_music_list',
+        )
+    );
+    if (class_exists('Timellow_Customize_Local_Music_Control')) {
+        $wp_customize->add_control(
+            new Timellow_Customize_Local_Music_Control(
+                $wp_customize,
+                'timellow_local_music_list',
+                array(
+                    'section' => 'timellow_theme_options',
+                    'label' => '本地音乐列表',
+                    'description' => '支持从媒体库批量选择音频或手动填写音频外链。',
+                )
+            )
+        );
+    } else {
+        $wp_customize->add_control(
+            'timellow_local_music_list',
+            array(
+                'section' => 'timellow_theme_options',
+                'label' => '本地音乐列表',
+                'description' => '每行一首，格式：歌曲名称 | 歌手 | 音频URL | 封面URL',
+                'type' => 'textarea',
+            )
+        );
+    }
+
+    $wp_customize->add_setting(
+        'timellow_music_autoplay',
+        array(
+            'default' => timellow_get_default_options()['music_autoplay'],
+            'sanitize_callback' => function ($value) {
+                return $value === '1' ? '1' : '0';
+            },
+        )
+    );
+    $wp_customize->add_control(
+        'timellow_music_autoplay',
+        array(
+            'section' => 'timellow_theme_options',
+            'label' => '音乐自动播放',
+            'description' => '开启后进入站点尝试自动播放（若浏览器拦截自动播放，将在首次点击页面后自动播放）。',
+            'type' => 'radio',
+            'choices' => array(
+                '1' => '是',
+                '0' => '否',
+            ),
+        )
+    );
+
+    $wp_customize->add_setting(
+        'timellow_music_order',
+        array(
+            'default' => timellow_get_default_options()['music_order'],
+            'sanitize_callback' => 'timellow_sanitize_music_order',
+        )
+    );
+    $wp_customize->add_control(
+        'timellow_music_order',
+        array(
+            'section' => 'timellow_theme_options',
+            'label' => '默认播放模式',
+            'type' => 'select',
+            'choices' => array(
+                'list' => '列表循环',
+                'random' => '随机播放',
+                'single' => '单曲循环',
             ),
         )
     );
@@ -3487,6 +4109,662 @@ function timellow_handle_friend_links()
     );
 }
 
+function timellow_get_default_music_cover_url()
+{
+    return get_template_directory_uri() . '/assets/images/default-music-cover.svg';
+}
+
+function timellow_normalize_https_media_url($url, $is_cover = false)
+{
+    $url = trim((string) $url);
+
+    if ($url === '') {
+        return '';
+    }
+
+    if (strpos($url, '//') === 0) {
+        $url = 'https:' . $url;
+    }
+
+    if (preg_match('#^http://([a-z0-9.-]*music\.(?:126\.net|163\.com))/#i', $url)) {
+        $url = preg_replace('#^http://#i', 'https://', $url);
+    }
+
+    $url = esc_url_raw((string) $url);
+
+    if ($url === '') {
+        return '';
+    }
+
+    if (
+        $is_cover &&
+        preg_match('#^https?://[a-z0-9.-]*music\.126\.net/#i', $url) &&
+        strpos($url, '?') === false
+    ) {
+        $url = add_query_arg('param', '300y300', $url);
+    }
+
+    return esc_url_raw($url);
+}
+
+function timellow_get_local_music_tracks()
+{
+    $raw_list = timellow_get_option('local_music_list');
+    $parsed = timellow_parse_raw_local_music_items($raw_list);
+
+    if (empty($parsed)) {
+        return array();
+    }
+
+    $default_cover = timellow_get_default_music_cover_url();
+    $tracks = array();
+
+    foreach ($parsed as $index => $item) {
+        $url = isset($item['url']) ? esc_url_raw((string) $item['url']) : '';
+
+        if ($url === '') {
+            continue;
+        }
+
+        $title = isset($item['title']) && $item['title'] !== '' ? (string) $item['title'] : '未命名曲目';
+        $artist = isset($item['artist']) && $item['artist'] !== '' ? (string) $item['artist'] : '未知艺术家';
+        $cover = isset($item['cover']) && $item['cover'] !== ''
+            ? timellow_normalize_https_media_url($item['cover'], true)
+            : '';
+
+        $tracks[] = array(
+            'id' => 'local-' . ($index + 1) . '-' . substr(md5($url), 0, 8),
+            'source' => 'local',
+            'title' => $title,
+            'artist' => $artist,
+            'url' => $url,
+            'cover' => $cover !== '' ? $cover : $default_cover,
+            'vip' => false,
+        );
+    }
+
+    return $tracks;
+}
+
+function timellow_parse_netease_music_target($raw_input, $default_type = 'playlist')
+{
+    $raw_input = trim((string) $raw_input);
+
+    if ($raw_input === '') {
+        return null;
+    }
+
+    $type = timellow_sanitize_netease_music_type($default_type);
+    $is_url_like = strpos($raw_input, '163.com') !== false || preg_match('#https?://#i', $raw_input) === 1;
+
+    if ($is_url_like) {
+        if (preg_match('#(?:^|/|\b)song(?:/|\?|\b)#i', $raw_input)) {
+            $type = 'song';
+        } elseif (preg_match('#(?:^|/|\b)playlist(?:/|\?|\b)#i', $raw_input)) {
+            $type = 'playlist';
+        }
+
+        if (preg_match('/[?&]id=(\d+)/i', $raw_input, $matches)) {
+            return array(
+                'type' => $type,
+                'ids' => array($matches[1]),
+            );
+        }
+
+        if (preg_match('#/(?:playlist|song)/(\d+)#i', $raw_input, $matches)) {
+            return array(
+                'type' => $type,
+                'ids' => array($matches[1]),
+            );
+        }
+    }
+
+    if ($type === 'playlist') {
+        if (preg_match('/(\d+)/', $raw_input, $matches)) {
+            return array(
+                'type' => 'playlist',
+                'ids' => array($matches[1]),
+            );
+        }
+
+        return null;
+    }
+
+    preg_match_all('/\d+/', $raw_input, $all_matches);
+    $ids = !empty($all_matches[0]) ? array_values(array_unique($all_matches[0])) : array();
+
+    if (empty($ids)) {
+        return null;
+    }
+
+    return array(
+        'type' => 'song',
+        'ids' => array_slice($ids, 0, 100),
+    );
+}
+
+function timellow_get_netease_request_headers()
+{
+    return array(
+        'Referer' => 'https://music.163.com/',
+        'Origin' => 'https://music.163.com',
+        'User-Agent' => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept' => 'application/json, text/plain, */*',
+    );
+}
+
+function timellow_normalize_netease_song_item($song)
+{
+    if (!is_array($song)) {
+        return null;
+    }
+
+    $song_id = isset($song['id']) ? (int) $song['id'] : 0;
+
+    if ($song_id <= 0) {
+        return null;
+    }
+
+    $title = isset($song['name']) ? sanitize_text_field(trim((string) $song['name'])) : '';
+
+    if ($title === '') {
+        $title = '未知曲目 #' . $song_id;
+    }
+
+    $artist_names = array();
+    $raw_artists = array();
+
+    if (!empty($song['ar']) && is_array($song['ar'])) {
+        $raw_artists = $song['ar'];
+    } elseif (!empty($song['artists']) && is_array($song['artists'])) {
+        $raw_artists = $song['artists'];
+    }
+
+    foreach ($raw_artists as $artist_item) {
+        if (is_array($artist_item) && !empty($artist_item['name'])) {
+            $name = sanitize_text_field(trim((string) $artist_item['name']));
+            if ($name !== '') {
+                $artist_names[] = $name;
+            }
+        }
+    }
+
+    $artist = !empty($artist_names) ? implode(' / ', $artist_names) : '未知艺术家';
+
+    $raw_cover = '';
+    if (!empty($song['al']) && is_array($song['al']) && !empty($song['al']['picUrl'])) {
+        $raw_cover = (string) $song['al']['picUrl'];
+    } elseif (!empty($song['album']) && is_array($song['album']) && !empty($song['album']['picUrl'])) {
+        $raw_cover = (string) $song['album']['picUrl'];
+    }
+
+    $cover = timellow_normalize_https_media_url($raw_cover, true);
+    if ($cover === '') {
+        $cover = timellow_get_default_music_cover_url();
+    }
+
+    $fee = isset($song['fee']) ? (int) $song['fee'] : 0;
+
+    return array(
+        'id' => 'netease-' . $song_id,
+        'songId' => (string) $song_id,
+        'source' => 'netease',
+        'title' => $title,
+        'artist' => $artist,
+        'url' => 'https://music.163.com/song/media/outer/url?id=' . $song_id . '.mp3',
+        'cover' => $cover,
+        'vip' => in_array($fee, array(1, 4), true),
+    );
+}
+
+function timellow_fetch_netease_songs_detail($song_ids)
+{
+    $song_ids = array_values(array_filter(array_map('absint', (array) $song_ids)));
+
+    if (empty($song_ids)) {
+        return array();
+    }
+
+    $song_ids = array_slice($song_ids, 0, 100);
+    $headers = timellow_get_netease_request_headers();
+    $c_payload = array();
+
+    foreach ($song_ids as $id) {
+        $c_payload[] = array('id' => (int) $id);
+    }
+
+    $response = wp_remote_post(
+        'https://music.163.com/api/v3/song/detail',
+        array(
+            'timeout' => 12,
+            'headers' => $headers,
+            'body' => array(
+                'c' => wp_json_encode($c_payload),
+                'ids' => wp_json_encode($song_ids),
+            ),
+        )
+    );
+
+    $songs_by_id = array();
+
+    if (!is_wp_error($response) && (int) wp_remote_retrieve_response_code($response) === 200) {
+        $body = json_decode(wp_remote_retrieve_body($response), true);
+
+        if (is_array($body) && !empty($body['songs']) && is_array($body['songs'])) {
+            foreach ($body['songs'] as $song) {
+                $normalized = timellow_normalize_netease_song_item($song);
+                if ($normalized && !empty($normalized['songId'])) {
+                    $songs_by_id[(int) $normalized['songId']] = $normalized;
+                }
+            }
+        }
+    }
+
+    if (empty($songs_by_id)) {
+        $fallback_url = add_query_arg(
+            array(
+                'ids' => '[' . implode(',', $song_ids) . ']',
+            ),
+            'https://music.163.com/api/song/detail/'
+        );
+        $fallback_res = wp_remote_get(
+            $fallback_url,
+            array(
+                'timeout' => 12,
+                'headers' => $headers,
+            )
+        );
+
+        if (!is_wp_error($fallback_res) && (int) wp_remote_retrieve_response_code($fallback_res) === 200) {
+            $body = json_decode(wp_remote_retrieve_body($fallback_res), true);
+
+            if (is_array($body) && !empty($body['songs']) && is_array($body['songs'])) {
+                foreach ($body['songs'] as $song) {
+                    $normalized = timellow_normalize_netease_song_item($song);
+                    if ($normalized && !empty($normalized['songId'])) {
+                        $songs_by_id[(int) $normalized['songId']] = $normalized;
+                    }
+                }
+            }
+        }
+    }
+
+    $ordered = array();
+    foreach ($song_ids as $id) {
+        if (isset($songs_by_id[$id])) {
+            $ordered[] = $songs_by_id[$id];
+        }
+    }
+
+    return $ordered;
+}
+
+function timellow_fetch_netease_official($type, $ids)
+{
+    if ($type === 'song') {
+        return timellow_fetch_netease_songs_detail($ids);
+    }
+
+    $playlist_id = isset($ids[0]) ? absint($ids[0]) : 0;
+
+    if ($playlist_id <= 0) {
+        return array();
+    }
+
+    $headers = timellow_get_netease_request_headers();
+    $response = wp_remote_post(
+        'https://music.163.com/api/v6/playlist/detail',
+        array(
+            'timeout' => 12,
+            'headers' => $headers,
+            'body' => array(
+                'id' => $playlist_id,
+                'n' => 100,
+                's' => 0,
+            ),
+        )
+    );
+
+    if (!is_wp_error($response) && (int) wp_remote_retrieve_response_code($response) === 200) {
+        $body = json_decode(wp_remote_retrieve_body($response), true);
+        $playlist = is_array($body) && isset($body['playlist']) && is_array($body['playlist']) ? $body['playlist'] : null;
+
+        if ($playlist) {
+            $tracks_map = array();
+
+            if (!empty($playlist['tracks']) && is_array($playlist['tracks'])) {
+                foreach ($playlist['tracks'] as $raw_track) {
+                    $normalized = timellow_normalize_netease_song_item($raw_track);
+                    if ($normalized && !empty($normalized['songId'])) {
+                        $tracks_map[(int) $normalized['songId']] = $normalized;
+                    }
+                }
+            }
+
+            $ordered_ids = array();
+            if (!empty($playlist['trackIds']) && is_array($playlist['trackIds'])) {
+                foreach (array_slice($playlist['trackIds'], 0, 100) as $track_id_item) {
+                    if (is_array($track_id_item) && !empty($track_id_item['id'])) {
+                        $ordered_ids[] = (int) $track_id_item['id'];
+                    }
+                }
+            }
+
+            if (empty($ordered_ids)) {
+                return array_values($tracks_map);
+            }
+
+            $missing_ids = array();
+            foreach ($ordered_ids as $oid) {
+                if (!isset($tracks_map[$oid])) {
+                    $missing_ids[] = $oid;
+                }
+            }
+
+            if (!empty($missing_ids)) {
+                $fetched_missing = timellow_fetch_netease_songs_detail($missing_ids);
+                foreach ($fetched_missing as $fetched_item) {
+                    if (!empty($fetched_item['songId'])) {
+                        $tracks_map[(int) $fetched_item['songId']] = $fetched_item;
+                    }
+                }
+            }
+
+            $ordered_tracks = array();
+            foreach ($ordered_ids as $oid) {
+                if (isset($tracks_map[$oid])) {
+                    $ordered_tracks[] = $tracks_map[$oid];
+                }
+            }
+
+            if (!empty($ordered_tracks)) {
+                return $ordered_tracks;
+            }
+        }
+    }
+
+    $legacy_res = wp_remote_get(
+        add_query_arg('id', $playlist_id, 'https://music.163.com/api/playlist/detail'),
+        array(
+            'timeout' => 12,
+            'headers' => $headers,
+        )
+    );
+
+    if (!is_wp_error($legacy_res) && (int) wp_remote_retrieve_response_code($legacy_res) === 200) {
+        $body = json_decode(wp_remote_retrieve_body($legacy_res), true);
+        $raw_tracks = array();
+
+        if (is_array($body) && !empty($body['result']['tracks']) && is_array($body['result']['tracks'])) {
+            $raw_tracks = $body['result']['tracks'];
+        }
+
+        $tracks = array();
+        foreach (array_slice($raw_tracks, 0, 100) as $raw_track) {
+            $normalized = timellow_normalize_netease_song_item($raw_track);
+            if ($normalized) {
+                $tracks[] = $normalized;
+            }
+        }
+
+        if (!empty($tracks)) {
+            return $tracks;
+        }
+    }
+
+    return array();
+}
+
+function timellow_fetch_netease_via_meting($api_base, $type, $ids)
+{
+    $api_base = esc_url_raw(trim((string) $api_base));
+
+    if ($api_base === '') {
+        return array();
+    }
+
+    $default_cover = timellow_get_default_music_cover_url();
+    $targets = $type === 'playlist' ? array($ids[0]) : array_slice($ids, 0, 30);
+    $tracks = array();
+
+    foreach ($targets as $target_id) {
+        $request_url = add_query_arg(
+            array(
+                'server' => 'netease',
+                'type' => $type,
+                'id' => $target_id,
+            ),
+            $api_base
+        );
+
+        $response = wp_remote_get(
+            $request_url,
+            array(
+                'timeout' => 12,
+                'headers' => array(
+                    'Accept' => 'application/json',
+                    'User-Agent' => 'WordPress/' . get_bloginfo('version') . '; ' . home_url('/'),
+                ),
+            )
+        );
+
+        if (is_wp_error($response) || (int) wp_remote_retrieve_response_code($response) !== 200) {
+            continue;
+        }
+
+        $items = json_decode(wp_remote_retrieve_body($response), true);
+
+        if (!is_array($items)) {
+            continue;
+        }
+
+        foreach (array_slice($items, 0, 100) as $idx => $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+
+            $raw_url = isset($item['url']) ? (string) $item['url'] : '';
+            $url = timellow_normalize_https_media_url($raw_url, false);
+
+            if ($url === '') {
+                continue;
+            }
+
+            $raw_title = isset($item['title']) ? $item['title'] : (isset($item['name']) ? $item['name'] : '');
+            $raw_artist = isset($item['author']) ? $item['author'] : (isset($item['artist']) ? $item['artist'] : '');
+            $raw_cover = isset($item['pic']) ? $item['pic'] : (isset($item['cover']) ? $item['cover'] : '');
+
+            $title = sanitize_text_field(trim((string) $raw_title));
+            $artist = sanitize_text_field(trim((string) $raw_artist));
+            $cover = timellow_normalize_https_media_url($raw_cover, true);
+
+            $song_id = '';
+            if (preg_match('/[?&]id=(\d+)/', $url, $id_match)) {
+                $song_id = $id_match[1];
+            }
+
+            $tracks[] = array(
+                'id' => $song_id !== '' ? ('netease-' . $song_id) : ('meting-' . $target_id . '-' . ($idx + 1)),
+                'songId' => $song_id,
+                'source' => 'netease',
+                'title' => $title !== '' ? $title : '未知曲目',
+                'artist' => $artist !== '' ? $artist : '未知艺术家',
+                'url' => $url,
+                'cover' => $cover !== '' ? $cover : $default_cover,
+                'vip' => false,
+            );
+        }
+    }
+
+    return array_slice($tracks, 0, 100);
+}
+
+function timellow_resolve_netease_music_tracks()
+{
+    $raw_id = trim((string) timellow_get_option('netease_music_id'));
+    $default_type = timellow_sanitize_netease_music_type((string) timellow_get_option('netease_music_type'));
+    $custom_meting = esc_url_raw(trim((string) timellow_get_option('netease_meting_api')));
+    $target = timellow_parse_netease_music_target($raw_id, $default_type);
+
+    if (!$target || empty($target['ids'])) {
+        return array();
+    }
+
+    $cache_seed = wp_json_encode(
+        array(
+            'v' => 1,
+            'type' => $target['type'],
+            'ids' => $target['ids'],
+            'meting' => $custom_meting,
+        )
+    );
+    $cache_key = 'timellow_music_' . substr(md5((string) $cache_seed), 0, 16);
+    $bypass_cache = is_customize_preview();
+
+    if (!$bypass_cache) {
+        $cached = get_transient($cache_key);
+        if (is_array($cached) && !empty($cached)) {
+            return $cached;
+        }
+    }
+
+    $tracks = array();
+
+    if ($custom_meting !== '') {
+        $tracks = timellow_fetch_netease_via_meting($custom_meting, $target['type'], $target['ids']);
+    }
+
+    if (empty($tracks)) {
+        $tracks = timellow_fetch_netease_official($target['type'], $target['ids']);
+    }
+
+    if (empty($tracks)) {
+        $fallback_apis = array(
+            'https://api.i-meto.com/meting/api',
+            'https://meting.qjqq.cn/api',
+        );
+
+        foreach ($fallback_apis as $fallback_api) {
+            if ($fallback_api === $custom_meting) {
+                continue;
+            }
+
+            $tracks = timellow_fetch_netease_via_meting($fallback_api, $target['type'], $target['ids']);
+            if (!empty($tracks)) {
+                break;
+            }
+        }
+    }
+
+    if (!empty($tracks) && !$bypass_cache) {
+        set_transient($cache_key, $tracks, 6 * HOUR_IN_SECONDS);
+    }
+
+    return $tracks;
+}
+
+function timellow_get_frontend_music_config()
+{
+    $enabled = timellow_is_music_player_enabled();
+    $source = timellow_sanitize_music_source((string) timellow_get_option('music_source'));
+    $autoplay = (string) timellow_get_option('music_autoplay') === '1';
+    $order = timellow_sanitize_music_order((string) timellow_get_option('music_order'));
+    $netease_id = trim((string) timellow_get_option('netease_music_id'));
+    $netease_type = timellow_sanitize_netease_music_type((string) timellow_get_option('netease_music_type'));
+    $local_tracks = $source === 'local' ? timellow_get_local_music_tracks() : array();
+
+    $configured = false;
+    if ($enabled) {
+        if ($source === 'local') {
+            $configured = !empty($local_tracks);
+        } else {
+            $configured = timellow_parse_netease_music_target($netease_id, $netease_type) !== null;
+        }
+    }
+
+    $hash_payload = wp_json_encode(
+        array(
+            'source' => $source,
+            'netease_type' => $netease_type,
+            'netease_id' => $netease_id,
+            'meting' => (string) timellow_get_option('netease_meting_api'),
+            'local_count' => count($local_tracks),
+            'local_hash' => md5((string) timellow_get_option('local_music_list')),
+        )
+    );
+
+    return array(
+        'enabled' => $enabled,
+        'configured' => $configured,
+        'source' => $source,
+        'sourceLabel' => $source === 'local' ? '本地音乐' : '网易云音乐',
+        'autoplay' => $autoplay,
+        'order' => $order,
+        'configHash' => substr(md5((string) $hash_payload), 0, 12),
+        'customizeUrl' => current_user_can('customize')
+            ? esc_url_raw(admin_url('customize.php?autofocus[section]=timellow_theme_options'))
+            : '',
+    );
+}
+
+function timellow_handle_get_music_playlist()
+{
+    if (!timellow_is_music_player_enabled()) {
+        return array(
+            'success' => false,
+            'message' => '音乐播放器未启用',
+            'tracks' => array(),
+        );
+    }
+
+    $source = timellow_sanitize_music_source((string) timellow_get_option('music_source'));
+
+    if ($source === 'local') {
+        $tracks = timellow_get_local_music_tracks();
+
+        return array(
+            'success' => true,
+            'source' => 'local',
+            'sourceLabel' => '本地音乐',
+            'tracks' => $tracks,
+            'message' => empty($tracks) ? '暂未配置本地音乐曲目' : '',
+        );
+    }
+
+    $raw_id = trim((string) timellow_get_option('netease_music_id'));
+    $default_type = timellow_sanitize_netease_music_type((string) timellow_get_option('netease_music_type'));
+    $target = timellow_parse_netease_music_target($raw_id, $default_type);
+
+    if (!$target) {
+        return array(
+            'success' => true,
+            'source' => 'netease',
+            'sourceLabel' => '网易云音乐',
+            'tracks' => array(),
+            'message' => '暂未配置网易云歌单或单曲 ID',
+        );
+    }
+
+    $tracks = timellow_resolve_netease_music_tracks();
+
+    if (empty($tracks)) {
+        return array(
+            'success' => false,
+            'source' => 'netease',
+            'sourceLabel' => '网易云音乐',
+            'tracks' => array(),
+            'message' => '网易云歌单解析失败，请检查 ID 是否正确或配置自定义 Meting API',
+        );
+    }
+
+    return array(
+        'success' => true,
+        'source' => 'netease',
+        'sourceLabel' => '网易云音乐',
+        'tracks' => $tracks,
+    );
+}
+
 function timellow_register_rest_routes()
 {
     register_rest_route(
@@ -3532,6 +4810,9 @@ function timellow_rest_action_handler(WP_REST_Request $request)
 
         case 'getfriendlinks':
             return rest_ensure_response(timellow_handle_friend_links());
+
+        case 'getmusicplaylist':
+            return rest_ensure_response(timellow_handle_get_music_playlist());
 
         default:
             return rest_ensure_response(

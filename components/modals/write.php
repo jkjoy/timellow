@@ -809,6 +809,14 @@ function timellowWriteModalManager() {
                     setTimeout(() => {
                         const targetUrl = result.redirect || window.location.href;
 
+                        if (window.TimellowPjax && typeof window.TimellowPjax.navigate === 'function') {
+                            const shouldReplace = targetUrl === window.location.href;
+                            this.submitting = false;
+                            this.close();
+                            window.TimellowPjax.navigate(targetUrl, { replace: shouldReplace });
+                            return;
+                        }
+
                         if (targetUrl === window.location.href) {
                             window.location.reload();
                         } else {

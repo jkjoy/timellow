@@ -1,81 +1,83 @@
+let timellowScrollloadInstance = null;
+let timellowLikesDelegated = false;
+
+const TIMELLOW_FANCYBOX_OPTIONS = {
+    Thumbs: {
+        autoStart: false
+    },
+    Toolbar: {
+        display: {
+            left: ['infobar'],
+            middle: ['zoomIn', 'zoomOut', 'toggle1to1', 'rotateCCW', 'rotateCW', 'flipX', 'flipY'],
+            right: ['slideshow', 'thumbs', 'close']
+        }
+    },
+    loop: true,
+    keyboard: {
+        Escape: 'close',
+        Delete: 'close',
+        Backspace: 'close',
+        PageUp: 'next',
+        PageDown: 'prev',
+        ArrowUp: 'next',
+        ArrowDown: 'prev',
+        ArrowRight: 'next',
+        ArrowLeft: 'prev'
+    }
+};
+
+function bindFancybox() {
+    if (typeof window.Fancybox !== 'undefined' && typeof window.Fancybox.bind === 'function') {
+        window.Fancybox.bind('[data-fancybox]', TIMELLOW_FANCYBOX_OPTIONS);
+    }
+}
+
 $(function () {
     printCopyright();
-    // 初始化Fancybox
-    Fancybox.bind("[data-fancybox]", {
-        Thumbs: {
-            autoStart: false // 不显示底部缩略图
-        },
-        Toolbar: {
-            display: {
-                left: ["infobar"],
-                middle: ["zoomIn", "zoomOut", "toggle1to1", "rotateCCW", "rotateCW", "flipX", "flipY"],
-                right: ["slideshow", "thumbs", "close"],
-            },
-        },
-        // 自定义配置
-        loop: true,
-        keyboard: {
-            Escape: "close",
-            Delete: "close",
-            Backspace: "close",
-            PageUp: "next",
-            PageDown: "prev",
-            ArrowUp: "next",
-            ArrowDown: "prev",
-            ArrowRight: "next",
-            ArrowLeft: "prev",
-        },
-    });
-
-    // 初始化点赞功能
+    bindFancybox();
     initLikes();
-
-    // 初始化无限滚动功能
     initInfiniteScroll();
+    initPjaxNavigation();
 
     // 顶部容器滚动背景色变化功能
-    const $topContainer = $('.top-container');
-    const scrollThreshold = 264; // 滚动阈值
-    let lastScrollState = false; // 记录上一次的滚动状态
+    const scrollThreshold = 264;
+    let lastScrollState = false;
 
-    // 切换图标函数 - 使用预加载的SVG内容
     function toggleIcons(isScrolled) {
         $('.tc-user, .tc-music, .tc-edit, .tc-setting').each(function () {
             const $iconContainer = $(this);
             const iconType = $iconContainer.data('icon');
             const newIconType = isScrolled ? iconType + '-outline' : iconType;
 
-            // 从预加载的图标中获取内容
             const $preloadedIcon = $(`.preloaded-icons [data-icon="${newIconType}"]`);
             if ($preloadedIcon.length) {
                 $iconContainer.html($preloadedIcon.html());
             }
         });
+
+        if (window.TimellowGlobalMusic && typeof window.TimellowGlobalMusic.syncTopButtonState === 'function') {
+            window.TimellowGlobalMusic.syncTopButtonState();
+        }
     }
 
-    // 监听滚动事件
     $(window).scroll(function () {
+        const $topContainer = $('.top-container');
         const scrollTop = $(this).scrollTop();
         const isScrolled = scrollTop > scrollThreshold;
 
-        // 只有当滚动状态发生变化时才执行操作
         if (isScrolled !== lastScrollState) {
             if (isScrolled) {
-                // 向下滚动超过阈值，添加背景色并切换图标
                 $topContainer.addClass('scrolled');
                 toggleIcons(true);
             } else {
-                // 向上滚动小于阈值，移除背景色并恢复图标
                 $topContainer.removeClass('scrolled');
                 toggleIcons(false);
             }
 
-            // 更新上一次的滚动状态
             lastScrollState = isScrolled;
         }
     });
 
-    // 页面加载时检查一次滚动位置
     $(window).trigger('scroll');
 
     // 全文按钮点击事件
@@ -85,7 +87,6 @@ $(function () {
         const $summary = $('.summary-' + cid);
         const $fullContent = $('.full_content-' + cid);
 
-        // 显示全文内容，隐藏摘要
         $summary.addClass('hidden');
         $fullContent.removeClass('hidden');
     });
@@ -97,34 +98,65 @@ $(function () {
         const $summary = $('.summary-' + cid);
         const $fullContent = $('.full_content-' + cid);
 
-        // 隐藏全文内容，显示摘要
         $summary.removeClass('hidden');
         $fullContent.addClass('hidden');
     });
 
-    // 初始化回到顶部功能
     initBackToTop();
 });
 
-// 无限滚动功能
-function initInfiniteScroll() {
-    if (!$('.scrollload-container').length) {
+function destroyInfiniteScroll() {
+    if (!timellowScrollloadInstance) {
         return;
     }
 
-    const $pagination = $('.pagination');
-    const $currentPageEl = $('.current-page');
-    const $totalPagesEl = $('.total-pages');
-    const $nextPageUrlEl = $('.next-page-url');
+    try {
+        timellowScrollloadInstance.lock();
+        if (typeof timellowScrollloadInstance.detachScrollListener === 'function') {
+            timellowScrollloadInstance.detachScrollListener();
+        }
+        if (
+            timellowScrollloadInstance.scrollListenerWrapThrottle &&
+            typeof timellowScrollloadInstance.scrollListenerWrapThrottle.cancel === 'function'
+        ) {
+            timellowScrollloadInstance.scrollListenerWrapThrottle.cancel();
+        }
+        if (
+            timellowScrollloadInstance.resizeListenerWrapThrottle &&
+            typeof timellowScrollloadInstance.resizeListenerWrapThrottle.cancel === 'function'
+        ) {
+            timellowScrollloadInstance.resizeListenerWrapThrottle.cancel();
+        }
+    } catch (e) {}
+
+    timellowScrollloadInstance = null;
+}
+
+// 无限滚动功能
+function initInfiniteScroll() {
+    destroyInfiniteScroll();
+
+    const containerEl = document.querySelector('.content-container .scrollload-container') || document.querySelector('.scrollload-container');
+    const contentEl = containerEl ? containerEl.querySelector('.scrollload-content') : null;
+
+    if (!containerEl || !contentEl) {
+        return;
+    }
+
+    const $scope = $('.content-container');
+    const $pagination = $scope.find('.pagination');
+    const $currentPageEl = $pagination.find('.current-page');
+    const $totalPagesEl = $pagination.find('.total-pages');
+    const $nextPageUrlEl = $pagination.find('.next-page-url');
 
     if (!$pagination.length || !$currentPageEl.length || !$totalPagesEl.length || !$nextPageUrlEl.length) {
         return;
     }
 
     const state = {
-        currentPage: parseInt($currentPageEl.data('page')) || 1,
-        totalPages: parseInt($totalPagesEl.data('total')) || 1,
-        nextPageUrl: $nextPageUrlEl.data('url') || ''
+        currentPage: parseInt($currentPageEl.attr('data-page'), 10) || 1,
+        totalPages: parseInt($totalPagesEl.attr('data-total'), 10) || 1,
+        nextPageUrl: $nextPageUrlEl.attr('data-url') || ''
     };
 
     if (!state.nextPageUrl || state.currentPage >= state.totalPages) {
@@ -133,9 +165,9 @@ function initInfiniteScroll() {
 
     const postSelector = '.post-item';
 
-    const scrollload = new Scrollload({
-        container: document.querySelector('.scrollload-container'),
-        content: document.querySelector('.scrollload-content'),
+    timellowScrollloadInstance = new Scrollload({
+        container: containerEl,
+        content: contentEl,
         threshold: 100,
         loadingHtml: `
             <div class="scrollload-loading">
@@ -151,7 +183,7 @@ function initInfiniteScroll() {
         exceptionHtml: `
             <div class="scrollload-error">
                 <span>加载失败，请稍后重试</span>
-                <button class="retry-btn" onclick="location.reload()">重新加载</button>
+                <button class="retry-btn" onclick="window.TimellowPjax ? window.TimellowPjax.navigate(window.location.href, { replace: true }) : location.reload()">重新加载</button>
             </div>
         `,
         loadMore: function(sl) {
@@ -175,6 +207,10 @@ function loadNextPage(state, scrollloadInstance, postSelector) {
         type: 'GET',
         dataType: 'html',
         success: function(response) {
+            if (scrollloadInstance !== timellowScrollloadInstance) {
+                return;
+            }
+
             try {
                 const $response = $(response);
                 const $newPosts = $response.find('.scrollload-content ' + postSelector);
@@ -183,8 +219,8 @@ function loadNextPage(state, scrollloadInstance, postSelector) {
                     scrollloadInstance.noMoreData();
                     return;
                 }
-                
-                const $content = $('.scrollload-content');
+
+                const $content = $('.content-container .scrollload-content');
                 $newPosts.each(function() {
                     const $newItem = $(this).appendTo($content);
                     if (window.Alpine) {
@@ -211,33 +247,17 @@ function loadNextPage(state, scrollloadInstance, postSelector) {
                     }
                 });
 
-                Fancybox.bind("[data-fancybox]", {
-                    Thumbs: { autoStart: false },
-                    Toolbar: {
-                        display: {
-                            left: ["infobar"],
-                            middle: ["zoomIn", "zoomOut", "toggle1to1", "rotateCCW", "rotateCW", "flipX", "flipY"],
-                            right: ["slideshow", "thumbs", "close"],
-                        },
-                    },
-                    loop: true,
-                    keyboard: {
-                        Escape: "close", Delete: "close", Backspace: "close",
-                        PageUp: "next", PageDown: "prev",
-                        ArrowUp: "next", ArrowDown: "prev",
-                        ArrowRight: "next", ArrowLeft: "prev",
-                    },
-                });
+                bindFancybox();
 
                 const $newPagination = $response.find('.pagination').first();
                 if ($newPagination.length) {
-                    state.currentPage = parseInt($newPagination.find('.current-page').data('page')) || (state.currentPage + 1);
-                    state.totalPages = parseInt($newPagination.find('.total-pages').data('total')) || state.totalPages;
-                    state.nextPageUrl = $newPagination.find('.next-page-url').data('url') || '';
+                    state.currentPage = parseInt($newPagination.find('.current-page').attr('data-page'), 10) || (state.currentPage + 1);
+                    state.totalPages = parseInt($newPagination.find('.total-pages').attr('data-total'), 10) || state.totalPages;
+                    state.nextPageUrl = $newPagination.find('.next-page-url').attr('data-url') || '';
 
-                    $('.current-page').attr('data-page', state.currentPage);
-                    $('.total-pages').attr('data-total', state.totalPages);
-                    $('.next-page-url').attr('data-url', state.nextPageUrl);
+                    $('.content-container .current-page').attr('data-page', state.currentPage);
+                    $('.content-container .total-pages').attr('data-total', state.totalPages);
+                    $('.content-container .next-page-url').attr('data-url', state.nextPageUrl);
                 }
 
                 if (!state.nextPageUrl || state.currentPage >= state.totalPages) {
@@ -246,12 +266,15 @@ function loadNextPage(state, scrollloadInstance, postSelector) {
                 }
 
                 scrollloadInstance.unLock();
-
             } catch (error) {
                 scrollloadInstance.throwException();
             }
         },
-        error: function(xhr, status, error) {
+        error: function(xhr) {
+            if (scrollloadInstance !== timellowScrollloadInstance) {
+                return;
+            }
+
             if (xhr.status === 404) {
                 scrollloadInstance.noMoreData();
             } else {
@@ -265,65 +288,61 @@ function loadNextPage(state, scrollloadInstance, postSelector) {
 function getAnonymousId() {
     let anonymousId = localStorage.getItem('timellow_anonymous_id');
     if (!anonymousId) {
-        // 生成唯一ID（使用时间戳 + 随机数）
         anonymousId = 'anon_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
         localStorage.setItem('timellow_anonymous_id', anonymousId);
     }
     return anonymousId;
 }
 
-// 初始化点赞功能
-function initLikes() {
-    // 确保匿名ID已生成
+function refreshPageLikes() {
     getAnonymousId();
 
-    // 初始化时先隐藏所有点赞列表,等数据加载后再决定是否显示
-    $('.pcc-like-list').hide();
+    const $scope = $('.content-container');
+    $scope.find('.pcc-like-list').hide();
 
-    // 检查并隐藏没有评论的容器
-    $('.post-comment-container').each(function() {
+    $scope.find('.post-comment-container').each(function() {
         const $commentContainer = $(this);
         const $commentList = $commentContainer.find('.pcc-comment-list');
         const hasComments = $commentList.find('.pcc-comment-item').length > 0;
 
-        // 如果没有评论,先隐藏整个容器,等点赞数据加载后再决定是否显示
         if (!hasComments) {
             $commentContainer.hide();
         }
     });
 
-    // 获取页面上所有文章的点赞数据
-    const $likeLists = $('.pcc-like-list');
-
-    $likeLists.each(function() {
+    $scope.find('.pcc-like-list').each(function() {
         const $likeContainer = $(this);
         const cid = $likeContainer.data('cid');
         if (cid) {
             loadLikeData(cid, $likeContainer);
         }
     });
+}
 
-    // 绑定点赞列表的点击事件
-    $(document).on('click', '.pcc-like-list', function(e) {
-        e.stopPropagation();
-        const cid = $(this).data('cid');
-        if (cid) {
-            doToggleLike(cid, $(this));
-        }
-    });
+// 初始化点赞功能
+function initLikes() {
+    refreshPageLikes();
+
+    if (!timellowLikesDelegated) {
+        timellowLikesDelegated = true;
+        $(document).on('click', '.pcc-like-list', function(e) {
+            e.stopPropagation();
+            const cid = $(this).data('cid');
+            if (cid) {
+                doToggleLike(cid, $(this));
+            }
+        });
+    }
 }
 
 // 加载点赞数据
 function loadLikeData(cid, $container) {
     const anonymousId = getAnonymousId();
-
-    // 获取评论用户信息(如果用户已经评论过)
     const commentAuthor = localStorage.getItem('timellow_comment_author') || '';
     const commentEmail = localStorage.getItem('timellow_comment_email') || '';
 
     let url = window.TIMELLOW_CONFIG.actionUrl + '?do=getLikes&cid=' + encodeURIComponent(cid) + '&anonymous_id=' + encodeURIComponent(anonymousId);
 
-    // 如果有评论用户信息,携带到请求中
     if (commentAuthor && commentEmail) {
         url += '&comment_author=' + encodeURIComponent(commentAuthor) + '&comment_email=' + encodeURIComponent(commentEmail);
     }
@@ -345,7 +364,6 @@ function loadLikeData(cid, $container) {
 
 // 切换点赞状态
 function doToggleLike(cid, $container) {
-    // 防止重复点击
     if ($container.hasClass('liking')) {
         return;
     }
@@ -353,14 +371,11 @@ function doToggleLike(cid, $container) {
     $container.addClass('liking');
 
     const anonymousId = getAnonymousId();
-
-    // 获取评论用户信息(如果用户已经评论过)
     const commentAuthor = localStorage.getItem('timellow_comment_author') || '';
     const commentEmail = localStorage.getItem('timellow_comment_email') || '';
 
     let url = window.TIMELLOW_CONFIG.actionUrl + '?do=like&cid=' + encodeURIComponent(cid) + '&anonymous_id=' + encodeURIComponent(anonymousId);
 
-    // 如果有评论用户信息,携带到请求中
     if (commentAuthor && commentEmail) {
         url += '&comment_author=' + encodeURIComponent(commentAuthor) + '&comment_email=' + encodeURIComponent(commentEmail);
     }
@@ -385,19 +400,18 @@ function doToggleLike(cid, $container) {
 
 // 更新点赞UI
 function updateLikeUI($container, likes, isLiked, likeUsers) {
-    const cid = $container.data('cid');
+    if (!$container || !$container.length || !$container[0].isConnected) {
+        return;
+    }
 
-    // 获取父容器 post-comment-container
+    const cid = $container.data('cid');
     const $commentContainer = $container.closest('.post-comment-container');
 
-    // 确保 likes 是数字类型
-    likes = parseInt(likes) || 0;
+    likes = parseInt(likes, 10) || 0;
 
-    // 如果没有点赞,隐藏点赞列表
     if (likes === 0) {
         $container.hide();
 
-        // 检查是否有评论,如果也没有评论则隐藏整个 post-comment-container
         const $commentList = $commentContainer.find('.pcc-comment-list');
         const hasComments = $commentList.find('.pcc-comment-item').length > 0;
 
@@ -405,7 +419,6 @@ function updateLikeUI($container, likes, isLiked, likeUsers) {
             $commentContainer.hide();
         }
 
-        // 仍需更新菜单按钮状态
         const $menuBtn = $('.like-menu-btn[data-cid="' + cid + '"]');
         const $menuText = $menuBtn.find('.like-menu-text');
         const $menuIcon = $menuBtn.find('.like-menu-icon');
@@ -415,46 +428,37 @@ function updateLikeUI($container, likes, isLiked, likeUsers) {
         return;
     }
 
-    // 有点赞时显示点赞列表和父容器
     $container.show();
     $commentContainer.show();
 
-    // 更新点赞列表的图标样式
     const $icon = $container.find('.like-icon');
     if (isLiked) {
-        // 已点赞 - 填充红色
         $icon.attr('fill', 'currentColor');
         $icon.css('color', '#ff6b6b');
     } else {
-        // 未点赞 - 空心
         $icon.attr('fill', 'none');
         $icon.css('color', '');
     }
 
-    // 更新点赞文本
     const $usersText = $container.find('.like-users-text');
     const likesText = generateLikesText(likes, likeUsers);
     $usersText.text(likesText);
 
-    // 更新菜单中的点赞按钮文本和图标
     const $menuBtn = $('.like-menu-btn[data-cid="' + cid + '"]');
     const $menuText = $menuBtn.find('.like-menu-text');
     const $menuIcon = $menuBtn.find('.like-menu-icon');
 
     if (isLiked) {
-        // 已点赞 - 显示"取消点赞"和红色图标
         $menuText.text('取消点赞');
         $menuIcon.attr('fill', 'currentColor');
         $menuIcon.css('color', '#ff6b6b');
     } else {
-        // 未点赞 - 显示"点赞"和空心图标
         $menuText.text('点赞');
         $menuIcon.attr('fill', 'none');
         $menuIcon.css('color', '');
     }
 }
 
-// 生成点赞文本
 function normalizeLikeUsersForDisplay(likeUsers) {
     if (!Array.isArray(likeUsers)) {
         return [];
@@ -493,11 +497,9 @@ function generateLikesText(likes, likeUsers) {
         return likes + ' 个点赞';
     }
 
-    // 显示前3个用户名
     const displayCount = Math.min(3, displayUsers.length);
     const names = displayUsers.slice(0, displayCount).map(user => user.author).join('、');
 
-    // 格式：昵称1、昵称2、昵称3 X个点赞
     return names + '、' + likes + '个点赞';
 }
 
@@ -509,17 +511,18 @@ window.toggleLike = function(event, cid) {
         doToggleLike(cid, $container);
     }
 };
+
 function printCopyright() {
     console.log('%cTimellow主题 By imsun v1.0.12 %chttps://imsun.de', 'color: white;  background-color: #99cc99; padding: 10px;', 'color: white; background-color: #ff6666; padding: 10px;');
 }
+
 /**
  * 回到顶部功能
  */
 function initBackToTop() {
     const $backToTop = $('#backToTop');
-    const showThreshold = 320; // 滚动超过320px时显示按钮
+    const showThreshold = 320;
 
-    // 监听滚动事件
     $(window).on('scroll', function() {
         const scrollTop = $(window).scrollTop();
 
@@ -530,13 +533,417 @@ function initBackToTop() {
         }
     });
 
-    // 点击按钮回到顶部
     $backToTop.on('click', function() {
         $('html, body').animate({
             scrollTop: 0
         }, 600, 'linear', function() {
-            // 动画完成后隐藏按钮
             $backToTop.removeClass('show');
         });
     });
+}
+
+/**
+ * 站内无刷新页面切换 (PJAX)，确保切换页面不停止音乐播放
+ */
+function initPjaxNavigation() {
+    if (
+        !window.history ||
+        typeof window.history.pushState !== 'function' ||
+        typeof window.DOMParser === 'undefined' ||
+        (window.TIMELLOW_CONFIG && window.TIMELLOW_CONFIG.isCustomizePreview)
+    ) {
+        return;
+    }
+
+    if (window.TimellowPjax) {
+        return;
+    }
+
+    const EXCLUDED_EXT_RE = /\.(?:mp3|mp4|m4a|wav|ogg|flac|webm|zip|rar|7z|tar|gz|pdf|doc|docx|xls|xlsx|ppt|pptx|png|jpe?g|gif|webp|avif|svg|ico|xml|json|txt)$/i;
+    let activeController = null;
+    let currentPageKey = window.location.pathname + window.location.search;
+    let progressBarEl = null;
+    let progressHideTimer = null;
+
+    function ensureProgressBar() {
+        if (progressBarEl && progressBarEl.isConnected) {
+            return progressBarEl;
+        }
+
+        progressBarEl = document.createElement('div');
+        progressBarEl.className = 'timellow-pjax-progress';
+        document.body.appendChild(progressBarEl);
+        return progressBarEl;
+    }
+
+    function startProgress() {
+        const bar = ensureProgressBar();
+        if (progressHideTimer) {
+            window.clearTimeout(progressHideTimer);
+            progressHideTimer = null;
+        }
+        bar.classList.remove('is-done');
+        bar.classList.add('is-active');
+    }
+
+    function finishProgress() {
+        const bar = ensureProgressBar();
+        bar.classList.add('is-done');
+        progressHideTimer = window.setTimeout(() => {
+            bar.classList.remove('is-active', 'is-done');
+        }, 240);
+    }
+
+    function shouldHandleUrl(rawUrl) {
+        let parsed;
+        try {
+            parsed = new URL(rawUrl, window.location.href);
+        } catch (e) {
+            return false;
+        }
+
+        if (parsed.origin !== window.location.origin) {
+            return false;
+        }
+
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return false;
+        }
+
+        const path = parsed.pathname || '/';
+
+        if (
+            path.indexOf('/wp-admin') === 0 ||
+            path.indexOf('/wp-login.php') !== -1 ||
+            path.indexOf('/wp-cron.php') !== -1 ||
+            path.indexOf('/xmlrpc.php') !== -1 ||
+            path.indexOf('/wp-json') === 0 ||
+            path === '/feed' ||
+            path.endsWith('/feed/') ||
+            EXCLUDED_EXT_RE.test(path)
+        ) {
+            return false;
+        }
+
+        const params = parsed.searchParams;
+        if (
+            params.has('action') && params.get('action') === 'logout' ||
+            params.has('login_error') ||
+            params.has('rest_route') ||
+            params.has('feed') ||
+            params.has('customize_changeset_uuid') ||
+            params.get('preview') === 'true'
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    function closeTransientOverlays() {
+        try {
+            if (window.Fancybox && typeof window.Fancybox.close === 'function') {
+                window.Fancybox.close();
+            }
+        } catch (e) {}
+
+        const modalConfigs = [
+            ['.setting-modal', 'settingModalShow'],
+            ['.links-modal', 'linksModalShow'],
+            ['.login-modal', 'loginModalShow']
+        ];
+
+        modalConfigs.forEach(([selector, prop]) => {
+            const modalEl = document.querySelector(selector);
+            if (!modalEl) {
+                return;
+            }
+
+            if (window.Alpine && typeof window.Alpine.$data === 'function') {
+                const state = window.Alpine.$data(modalEl);
+                if (state && state[prop]) {
+                    state[prop] = false;
+                }
+            } else if (modalEl._x_dataStack && modalEl._x_dataStack[0]) {
+                modalEl._x_dataStack[0][prop] = false;
+            }
+        });
+
+        if (window.TimellowGlobalMusic && typeof window.TimellowGlobalMusic.closeModal === 'function') {
+            window.TimellowGlobalMusic.closeModal();
+        }
+    }
+
+    function saveCurrentScrollInHistory() {
+        try {
+            const nextState = Object.assign({}, window.history.state || {}, {
+                timellowPjax: true,
+                scrollY: window.scrollY || window.pageYOffset || 0
+            });
+            window.history.replaceState(nextState, '', window.location.href);
+        } catch (e) {}
+    }
+
+    async function navigate(targetUrl, options = {}) {
+        if (!shouldHandleUrl(targetUrl)) {
+            window.location.href = targetUrl;
+            return;
+        }
+
+        const parsedTarget = new URL(targetUrl, window.location.href);
+
+        if (activeController) {
+            activeController.abort();
+        }
+
+        const controller = new AbortController();
+        activeController = controller;
+
+        if (!options.isPopState) {
+            saveCurrentScrollInHistory();
+        }
+
+        closeTransientOverlays();
+        startProgress();
+
+        try {
+            const response = await fetch(parsedTarget.href, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: {
+                    'X-Timellow-PJAX': '1'
+                },
+                signal: controller.signal
+            });
+
+            const contentType = String(response.headers.get('content-type') || '');
+            const finalUrl = response.url || parsedTarget.href;
+
+            if (!contentType.includes('text/html') || !shouldHandleUrl(finalUrl)) {
+                window.location.href = finalUrl;
+                return;
+            }
+
+            const html = await response.text();
+            if (controller.signal.aborted) {
+                return;
+            }
+
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const newContent = doc.querySelector('section.content-container');
+            const currentContent = document.querySelector('section.content-container');
+
+            if (!newContent || !currentContent) {
+                window.location.href = finalUrl;
+                return;
+            }
+
+            destroyInfiniteScroll();
+
+            if (window.IcefoxMusicManager && typeof window.IcefoxMusicManager.cleanupForSwap === 'function') {
+                window.IcefoxMusicManager.cleanupForSwap();
+            }
+
+            if (window.Alpine && typeof window.Alpine.destroyTree === 'function') {
+                try {
+                    window.Alpine.destroyTree(currentContent);
+                } catch (e) {}
+            }
+
+            if (doc.title) {
+                document.title = doc.title;
+            }
+
+            if (doc.body && document.body) {
+                const preserveDialogClass = document.body.classList.contains('timellow-dialog-open');
+                document.body.className = doc.body.className;
+                if (preserveDialogClass) {
+                    document.body.classList.add('timellow-dialog-open');
+                }
+            }
+
+            const newSearchInput = doc.querySelector('#s');
+            const currentSearchInput = document.querySelector('#s');
+            if (currentSearchInput && newSearchInput) {
+                currentSearchInput.value = newSearchInput.value || '';
+            }
+
+            currentContent.innerHTML = newContent.innerHTML;
+
+            const finalParsed = new URL(finalUrl, window.location.origin);
+            const finalHash = parsedTarget.hash && !finalParsed.hash ? parsedTarget.hash : finalParsed.hash;
+            const historyUrl = finalParsed.pathname + finalParsed.search + finalHash;
+
+            if (!options.isPopState) {
+                const stateObj = { timellowPjax: true, scrollY: 0 };
+                if (options.replace) {
+                    window.history.replaceState(stateObj, '', historyUrl);
+                } else {
+                    window.history.pushState(stateObj, '', historyUrl);
+                }
+            }
+
+            currentPageKey = window.location.pathname + window.location.search;
+
+            if (window.Alpine && typeof window.Alpine.initTree === 'function') {
+                window.Alpine.initTree(currentContent);
+            }
+
+            refreshPageLikes();
+            initInfiniteScroll();
+
+            if (window.IcefoxMusicManager && typeof window.IcefoxMusicManager.init === 'function') {
+                window.IcefoxMusicManager.init();
+            }
+
+            bindFancybox();
+
+            if (options.isPopState && typeof options.restoreScrollY === 'number') {
+                window.scrollTo(0, options.restoreScrollY);
+            } else if (finalHash && finalHash.length > 1) {
+                const hashId = decodeURIComponent(finalHash.slice(1));
+                const anchorEl = document.getElementById(hashId);
+                if (anchorEl) {
+                    anchorEl.scrollIntoView();
+                } else {
+                    window.scrollTo(0, 0);
+                }
+            } else {
+                window.scrollTo(0, 0);
+            }
+
+            $(window).trigger('scroll');
+        } catch (error) {
+            if (error && error.name === 'AbortError') {
+                return;
+            }
+            window.location.href = parsedTarget.href;
+        } finally {
+            if (activeController === controller) {
+                activeController = null;
+                finishProgress();
+            }
+        }
+    }
+
+    document.addEventListener('click', function(event) {
+        if (
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+        ) {
+            return;
+        }
+
+        const anchor = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+        if (!anchor) {
+            return;
+        }
+
+        if (
+            anchor.hasAttribute('download') ||
+            anchor.hasAttribute('data-no-pjax') ||
+            anchor.hasAttribute('data-fancybox')
+        ) {
+            return;
+        }
+
+        const targetAttr = anchor.getAttribute('target');
+        if (targetAttr && targetAttr.toLowerCase() !== '_self') {
+            return;
+        }
+
+        const rawHref = (anchor.getAttribute('href') || '').trim();
+        if (
+            !rawHref ||
+            rawHref.startsWith('#') ||
+            rawHref.toLowerCase().startsWith('javascript:') ||
+            rawHref.toLowerCase().startsWith('mailto:') ||
+            rawHref.toLowerCase().startsWith('tel:')
+        ) {
+            return;
+        }
+
+        let targetUrl;
+        try {
+            targetUrl = new URL(anchor.href, window.location.href);
+        } catch (e) {
+            return;
+        }
+
+        if (
+            targetUrl.origin === window.location.origin &&
+            targetUrl.pathname === window.location.pathname &&
+            targetUrl.search === window.location.search &&
+            targetUrl.hash !== ''
+        ) {
+            return;
+        }
+
+        if (!shouldHandleUrl(targetUrl.href)) {
+            return;
+        }
+
+        event.preventDefault();
+        navigate(targetUrl.href);
+    });
+
+    document.addEventListener('submit', function(event) {
+        if (event.defaultPrevented) {
+            return;
+        }
+
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement)) {
+            return;
+        }
+
+        const method = String(form.getAttribute('method') || 'get').toLowerCase();
+        const isSearchForm = form.id === 'search' || form.getAttribute('role') === 'search';
+
+        if (!isSearchForm || method !== 'get') {
+            return;
+        }
+
+        const actionUrl = new URL(form.getAttribute('action') || (window.TIMELLOW_CONFIG && window.TIMELLOW_CONFIG.homeUrl) || '/', window.location.href);
+        const formData = new FormData(form);
+        formData.forEach((value, key) => {
+            if (typeof value === 'string') {
+                actionUrl.searchParams.set(key, value);
+            }
+        });
+
+        if (!shouldHandleUrl(actionUrl.href)) {
+            return;
+        }
+
+        event.preventDefault();
+        navigate(actionUrl.href);
+    });
+
+    window.addEventListener('popstate', function(event) {
+        const nextKey = window.location.pathname + window.location.search;
+        if (nextKey === currentPageKey) {
+            return;
+        }
+
+        const restoreScrollY = event.state && typeof event.state.scrollY === 'number'
+            ? event.state.scrollY
+            : 0;
+
+        navigate(window.location.href, {
+            isPopState: true,
+            restoreScrollY: restoreScrollY
+        });
+    });
+
+    saveCurrentScrollInHistory();
+
+    window.TimellowPjax = {
+        navigate: navigate,
+        shouldHandleUrl: shouldHandleUrl
+    };
 }

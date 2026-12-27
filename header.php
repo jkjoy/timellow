@@ -43,6 +43,9 @@ if ($timellow_comment_user instanceof WP_User) {
             actionUrl: <?php echo wp_json_encode(timellow_get_relative_rest_url('timellow/v1/action')); ?>,
             homeUrl: <?php echo wp_json_encode(home_url('/')); ?>,
             defaultAvatar: <?php echo wp_json_encode(get_template_directory_uri() . '/assets/images/default-avatar.svg'); ?>,
+            defaultMusicCover: <?php echo wp_json_encode(timellow_get_default_music_cover_url()); ?>,
+            isCustomizePreview: <?php echo wp_json_encode(is_customize_preview()); ?>,
+            music: <?php echo wp_json_encode(timellow_get_frontend_music_config()); ?>,
             restNonce: <?php echo wp_json_encode(wp_create_nonce('wp_rest')); ?>,
             locationLookupEnabled: <?php echo wp_json_encode(timellow_get_frontend_tencent_map_key() !== ''); ?>,
             commentIdentityLocked: <?php echo wp_json_encode(is_user_logged_in()); ?>,
@@ -91,9 +94,18 @@ if ($timellow_comment_user instanceof WP_User) {
             return {
                 activeCommentId: null,
                 replyForm: null,
+                _boundClickOutside: null,
 
                 init() {
-                    document.addEventListener('click', this.handleClickOutside.bind(this));
+                    this._boundClickOutside = this.handleClickOutside.bind(this);
+                    document.addEventListener('click', this._boundClickOutside);
+                },
+
+                destroy() {
+                    if (this._boundClickOutside) {
+                        document.removeEventListener('click', this._boundClickOutside);
+                        this._boundClickOutside = null;
+                    }
                 },
 
                 showAlert(message, options = {}) {
@@ -333,7 +345,13 @@ if ($timellow_comment_user instanceof WP_User) {
                             return;
                         }
 
-                        window.location.href = result.redirect || window.TIMELLOW_CONFIG.homeUrl || '/';
+                        const targetRedirect = result.redirect || window.TIMELLOW_CONFIG.homeUrl || '/';
+
+                        if (window.TimellowPjax && typeof window.TimellowPjax.navigate === 'function') {
+                            window.TimellowPjax.navigate(targetRedirect);
+                        } else {
+                            window.location.href = targetRedirect;
+                        }
                     } catch (error) {
                         console.error(`${postTypeLabel}移入回收站失败:`, error);
                         await this.showAlert(`${postTypeLabel}移入回收站失败，请稍后重试`, {

@@ -17,6 +17,7 @@
 - 支持评论、楼中楼回复和游客身份缓存
 - 支持点赞，并单独维护点赞数据表
 - 支持友链弹窗展示
+- 支持顶部全局音乐播放器（支持网易云歌单/单曲自动解析或本地音乐列表，站内无刷新切换页面不中断播放）
 - 支持顶部背景图 / 背景视频
 - 支持自定义 CSS、JavaScript 和统计代码
 - 支持腾讯地图定位，展示格式为更简洁的 `城市·地点`
@@ -45,6 +46,7 @@
 - 腾讯地图 API Key
 - 备案信息
 - 列表页自动收起正文
+- 顶部音乐播放器（支持切换网易云歌单/单曲解析、自定义 Meting API、媒体库批量选择本地音频及播放模式）
 - 自定义 CSS
 - 自定义 JavaScript
 - 统计代码
@@ -93,6 +95,7 @@
 - `GET/POST /wp-json/timellow/v1/action?do=addcomment`
 - `GET/POST /wp-json/timellow/v1/action?do=createpost`
 - `GET/POST /wp-json/timellow/v1/action?do=getfriendlinks`
+- `GET/POST /wp-json/timellow/v1/action?do=getmusicplaylist`
 
 这些接口主要供主题前端脚本使用。
 

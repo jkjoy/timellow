@@ -99,7 +99,9 @@ class MusicPlayer {
      * 暂停音乐
      */
     pause() {
-        this.audio.pause();
+        if (this.audio) {
+            this.audio.pause();
+        }
     }
 
     /**
@@ -168,7 +170,7 @@ class MusicPlayer {
 }
 
 /**
- * 全局音乐播放管理器
+ * 全局文章内音乐卡片播放管理器
  */
 window.IcefoxMusicManager = {
     currentPlayer: null,
@@ -184,10 +186,15 @@ window.IcefoxMusicManager = {
     },
 
     /**
-     * 当某个播放器开始播放时调用
+     * 当某个文章内音乐卡片开始播放时调用
      */
     onPlay(player) {
-        // 暂停所有其他播放器
+        // 暂停顶部全局背景音乐播放器，避免同时发声
+        if (window.TimellowGlobalMusic && typeof window.TimellowGlobalMusic.pause === 'function') {
+            window.TimellowGlobalMusic.pause();
+        }
+
+        // 暂停所有其他文章内音乐卡片
         this.players.forEach(p => {
             if (p !== player && p.isPlaying) {
                 p.pause();
@@ -201,27 +208,34 @@ window.IcefoxMusicManager = {
      * 初始化页面上的所有音乐卡片
      */
     init() {
+        this.players = this.players.filter(p => p && p.container && p.container.isConnected);
         const containers = document.querySelectorAll('[data-music-player]');
 
         containers.forEach(container => {
-            // 检查是否已经初始化过
             if (container.dataset.musicPlayerInitialized) {
                 return;
             }
 
             const player = new MusicPlayer(container);
             this.register(player);
-
-            // 标记为已初始化
             container.dataset.musicPlayerInitialized = 'true';
         });
     },
 
     /**
-     * 暂停所有播放器
+     * 暂停所有文章内播放器
      */
     pauseAll() {
         this.players.forEach(p => p.pause());
+    },
+
+    /**
+     * 页面无刷新切换前清理旧文章内播放器
+     */
+    cleanupForSwap() {
+        this.pauseAll();
+        this.players = [];
+        this.currentPlayer = null;
     }
 };
 

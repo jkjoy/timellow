@@ -4,7 +4,7 @@ $top_image = timellow_get_media_url('top_image');
 $avatar_link = timellow_get_option('avatar_link');
 $site_avatar = timellow_get_site_avatar_data(96);
 ?>
-<section class="top-container">
+<section class="top-container" x-data>
     <div class="top-container-left">
         <div class="tc-user" data-icon="user"
              @click="$nextTick(() => { document.querySelector('.login-modal')._x_dataStack[0].loginModalShow = true })">
@@ -22,6 +22,14 @@ $site_avatar = timellow_get_site_avatar_data(96);
         </div>
     </div>
     <div class="top-container-right">
+        <?php if (timellow_is_music_player_enabled()) : ?>
+            <div class="tc-music" data-icon="music" title="音乐播放器" role="button" tabindex="0" aria-label="音乐播放器"
+                 @click="$nextTick(() => { window.dispatchEvent(new CustomEvent('music-modal-open')) })"
+                 @keydown.enter.prevent="window.dispatchEvent(new CustomEvent('music-modal-open'))"
+                 @keydown.space.prevent="window.dispatchEvent(new CustomEvent('music-modal-open'))">
+                <?php get_template_part('components/svgs/music'); ?>
+            </div>
+        <?php endif; ?>
         <?php if (current_user_can('edit_posts')) : ?>
             <div class="tc-edit" data-icon="camera"
                  @click="$nextTick(() => { window.dispatchEvent(new CustomEvent('write-modal-open')) })">

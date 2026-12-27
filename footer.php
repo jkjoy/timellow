@@ -7,6 +7,9 @@ $beian_info = (string) timellow_get_option('beian_info');
 ?>
 <?php get_template_part('components/modals/write'); ?>
 <?php get_template_part('components/modals/dialog'); ?>
+<?php if (timellow_is_music_player_enabled()) : ?>
+    <?php get_template_part('components/modals/music'); ?>
+<?php endif; ?>
 <?php if ($beian_info !== '') : ?>
     <footer class="site-footer">
         <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer"><?php echo esc_html($beian_info); ?></a>
